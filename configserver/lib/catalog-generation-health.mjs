@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const HOSTS = { art: 'art.ravenhash.org', cart: 'cart.ravenhash.org' };
+const HOSTS = { art: 'art.ravenhash.org', ai: 'ai.ravenhash.org' };
 const STATES = new Set(['available', 'degraded', 'unknown']);
 const REASONS = new Set(['recent', 'no_data', 'insufficient', 'stale', 'unavailable']);
 const count = value => Number.isInteger(value) && value >= 0 && value <= 5000;
@@ -56,7 +56,7 @@ export function withCatalogGenerationHealth(config, snapshots = {}, now = Date.n
     }) };
 }
 
-export function createCatalogGenerationHealth({ dataDir, fetchImpl = fetch } = {}) {
+export function createCatalogGenerationHealth({ dataDir, fetchImpl = fetch, newApi } = {}) {
     const snapshots = {};
     let pending, timer;
     async function refresh() {
@@ -64,8 +64,12 @@ export function createCatalogGenerationHealth({ dataDir, fetchImpl = fetch } = {
         pending = (async () => {
             let accounts;
             try { accounts = JSON.parse(fs.readFileSync(path.join(dataDir, 'admin-diagnostics-credentials.json'), 'utf8')); }
-            catch { return; }
+            catch { accounts = {}; }
             await Promise.all(Object.entries(HOSTS).map(async ([site, host]) => {
+                if (site === 'ai') {
+                    if (newApi) { await newApi.refresh(); snapshots[host] = newApi.state.health; }
+                    return;
+                }
                 if (typeof accounts[site]?.key !== 'string' || accounts[site].key.length < 32) return;
                 try {
                     const response = await fetchImpl(`https://${host}/internal/generation-health`, {

@@ -51,6 +51,21 @@ test('prefixed, nested and truncated JSON error text cannot carry private creden
         /supplier-plain-secret|private prompt/);
 });
 
+test('New API request identifiers survive normalization without widening other site lookups', () => {
+    const nativeId = '2026102512153483830889xabc';
+    const input = { ...base(), site: 'ai', requestId: nativeId,
+        context: { taskId: 'task_ownedVideo', serverRequestId: nativeId } };
+    const normalized = normalizeErrorSubmission(input);
+    assert.equal(normalized.requestId, nativeId);
+    assert.equal(normalized.context.serverRequestId, nativeId);
+    assert.equal(normalizeErrorSubmission({ ...base(), site: 'ai', context: { requestId: nativeId, site: 'unknown' } }).requestId, nativeId);
+    assert.equal(normalizeErrorSubmission({ ...input, site: 'art' }).requestId, '');
+    assert.equal(normalizeErrorSubmission({ ...input, site: 'unknown' }).requestId, '');
+    for (const requestId of ['https://site.test/id', '../other', 'id?token=secret', 'x'.repeat(161)]) {
+        assert.throws(() => normalizeErrorSubmission({ ...input, requestId }), { code: 'INVALID_ERROR_REPORT' });
+    }
+});
+
 test('URL credentials and query strings are excluded, and only known relay hosts identify the site', () => {
     assert.equal(sanitizeErrorReport('https://name:password@art.ravenhash.org/v1/videos?token=hidden'),
         'https://art.ravenhash.org/[path omitted]');

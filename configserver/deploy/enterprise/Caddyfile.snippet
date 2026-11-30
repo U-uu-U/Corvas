@@ -1,0 +1,5 @@
+# Insert inside vids.ravenhash.org server block before catch-all `handle {`
+@canvas_config path /config /config/* /canvas-config /canvas-config/*
+handle @canvas_config {
+    reverse_proxy 127.0.0.1:8088
+}

@@ -1,14 +1,65 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dns = require('dns');
+const net = require('net');
 const http = require('http');
 const https = require('https');
 const { execFile } = require('child_process');
 
 const MAX_EVENT_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_ASSET_BYTES = 256 * 1024 * 1024;
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const ASSET_METADATA_SUFFIX = '.flow-asset.json';
 let inputBuffer = Buffer.alloc(0);
+let consuming = false;
+
+function isPrivateOrReservedIp(ip) {
+  const value = String(ip || '').split('%', 1)[0].toLowerCase();
+  if (!value) return true;
+  if (net.isIPv4(value)) {
+    const parts = value.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    return false;
+  }
+  if (net.isIPv6(value)) {
+    if (value === '::' || value === '::1') return true;
+    if (value.startsWith('::ffff:')) return isPrivateOrReservedIp(value.slice(7));
+    if (/^(?:fe[89ab]|fc|fd|ff)/i.test(value)) return true;
+    return false;
+  }
+  return true;
+}
+
+async function assertPublicHttpUrl(parsed) {
+  if (process.env.FLOW_CANVAS_ALLOW_LOCAL_IMPORT === '1') return;
+  const host = String(parsed?.hostname || '').replace(/^\[|\]$/g, '');
+  if (!host || host.toLowerCase() === 'localhost') throw new Error('禁止导入本地或内网地址');
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) throw new Error('禁止导入本地或内网 IP 地址');
+    return;
+  }
+  const records = await dns.promises.lookup(host, { all: true });
+  if (!records.length || records.some(record => isPrivateOrReservedIp(record.address))) {
+    throw new Error('素材地址解析到了内网或保留地址，已拒绝导入');
+  }
+}
+
+function isSensitiveOrSystemPath(filePath, { checkSystemDirs = false } = {}) {
+  const resolved = path.resolve(String(filePath || ''));
+  if (/(?:^|[\\/])(?:\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.codex|\.npmrc|\.git-credentials)(?:[\\/]|$)/i.test(resolved)) {
+    return true;
+  }
+  if (!checkSystemDirs || process.env.FLOW_CANVAS_ALLOW_ANY_ARCHIVE_SOURCE === '1') return false;
+  return /^(?:[A-Z]:\\(?:Windows|Program Files(?: \(x86\))?|ProgramData)|\/(?:etc|usr|bin|sbin|System|Library))(?:[\\/]|$)/i.test(resolved);
+}
 
 function send(message) {
   const body = Buffer.from(JSON.stringify(message), 'utf8');
@@ -214,6 +265,7 @@ function requestBuffer(url, headers = {}, redirectCount = 0) {
       reject(new Error(`不支持的素材协议: ${parsed.protocol}`));
       return;
     }
+    assertPublicHttpUrl(parsed).then(() => {
     const request = transport.get(parsed, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Safari/537.36',
@@ -264,6 +316,7 @@ function requestBuffer(url, headers = {}, redirectCount = 0) {
     });
     request.setTimeout(45000, () => request.destroy(new Error('素材下载超时')));
     request.on('error', reject);
+    }, reject);
   });
 }
 
@@ -338,10 +391,15 @@ async function importAssets(message) {
 }
 
 function moveVerified(source, targetFolder) {
-  if (!source || !fs.existsSync(source) || !fs.statSync(source).isFile()) {
+  if (!source || !path.isAbsolute(source) || /[\0\r\n]/.test(source)
+    || !fs.existsSync(source) || !fs.statSync(source).isFile()) {
     throw new Error(`下载文件不存在: ${source || '(empty)'}`);
   }
-  if (!targetFolder || !path.isAbsolute(targetFolder)) {
+  if (isSensitiveOrSystemPath(source, { checkSystemDirs: true })) {
+    throw new Error('拒绝移动敏感目录或系统目录文件');
+  }
+  if (!targetFolder || !path.isAbsolute(targetFolder) || /[\0\r\n]/.test(targetFolder)
+    || isSensitiveOrSystemPath(targetFolder, { checkSystemDirs: true })) {
     throw new Error('Corvas 没有可用的目标目录');
   }
   const target = uniqueTarget(targetFolder, source);
@@ -417,29 +475,49 @@ async function handle(message) {
       const target = moveVerified(message.source, message.targetFolder);
       return { success: true, target };
     }
-    case 'open_in_explorer':
+    case 'open_in_explorer': {
+      const targetPath = message?.path;
+      if (typeof targetPath !== 'string' || !path.isAbsolute(targetPath) || /[\0\r\n]/.test(targetPath)
+        || !fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+        return { success: false, error: '无效的文件路径' };
+      }
       if (process.platform === 'darwin') {
-        execFile('/usr/bin/open', ['-R', message.path]);
+        execFile('/usr/bin/open', ['-R', targetPath]);
       } else {
-        execFile('explorer.exe', ['/select,', message.path], { windowsHide: true });
+        execFile('explorer.exe', ['/select,', targetPath], { windowsHide: true });
       }
       return { success: true };
+    }
     default:
       return { success: false, error: `未知操作: ${message?.action || '(empty)'}` };
   }
 }
 
 async function consumeFrames() {
-  while (inputBuffer.length >= 4) {
-    const length = inputBuffer.readUInt32LE(0);
-    if (inputBuffer.length < 4 + length) return;
-    const frame = inputBuffer.subarray(4, 4 + length);
-    inputBuffer = inputBuffer.subarray(4 + length);
-    try {
-      const response = await handle(JSON.parse(frame.toString('utf8')));
-      send(response);
-    } catch (error) {
-      send({ success: false, error: error?.message || String(error) });
+  if (consuming) return;
+  consuming = true;
+  try {
+    while (inputBuffer.length >= 4) {
+      const length = inputBuffer.readUInt32LE(0);
+      if (length > MAX_FRAME_BYTES) {
+        inputBuffer = Buffer.alloc(0);
+        send({ success: false, error: '消息帧过大' });
+        return;
+      }
+      if (inputBuffer.length < 4 + length) return;
+      const frame = inputBuffer.subarray(4, 4 + length);
+      inputBuffer = inputBuffer.subarray(4 + length);
+      try {
+        const response = await handle(JSON.parse(frame.toString('utf8')));
+        send(response);
+      } catch (error) {
+        send({ success: false, error: error?.message || String(error) });
+      }
+    }
+  } finally {
+    consuming = false;
+    if (inputBuffer.length >= 4 && inputBuffer.length >= 4 + inputBuffer.readUInt32LE(0)) {
+      queueMicrotask(() => { consumeFrames().catch(error => send({ success: false, error: error.message })); });
     }
   }
 }

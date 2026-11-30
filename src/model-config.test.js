@@ -56,6 +56,20 @@ test('remote default model identifiers survive loading and caching without accep
     cached.stop();
 });
 
+test('public site metadata in CONFIG sites array survives readModelConfig and drops invalid entries', () => {
+    const withSites = {
+        ...remoteConfig,
+        sites: [
+            { id: 'team-sub2', name: 'Team Sub2API', host: 'sub2.example.com', origin: 'https://sub2.example.com', adapterType: 'sub2api', apiBasePath: '/v1', protocols: ['anthropic-messages', 'openai-chat'], authMode: 'x-api-key' },
+            { id: 'bad site!', name: 'Bad', host: 'bad host', origin: 'ftp://bad', adapterType: 'unknown' }
+        ]
+    };
+    const loaded = readModelConfig(withSites);
+    assert.equal(loaded.sites.length, 1);
+    assert.equal(loaded.sites[0].id, 'team-sub2');
+    assert.deepEqual(loaded.sites[0].protocols, ['anthropic-messages', 'openai-chat']);
+});
+
 test('retired templates do not return from cached or remote config', async () => {
     const retired = ['video-template.seedance-1.5', 'video-template.wan', 'video-template.kling', 'video-template.tencent-vidu'];
     const legacy = structuredClone(DEFAULT_MODEL_CONFIG);
@@ -69,9 +83,9 @@ test('retired templates do not return from cached or remote config', async () =>
     assert.equal(store.getConfig().models.some(entry => retired.includes(entry.id)), false);
 });
 
-test('默认更新源写死为 artconfig.ravenhash.org 的 /config', () => {
-    // 回归守卫：这个地址是内置到客户端里的更新源，改动必须是有意的。
-    assert.equal(DEFAULT_MODEL_CONFIG_URL, 'https://artconfig.ravenhash.org/config');
+test('企业专享版默认更新源为 vids.ravenhash.org 的 /config，且自动升级旧个人站默认地址', () => {
+    // 回归守卫：企业专享版默认指向企业站 CONFIG，改动必须是有意的。
+    assert.equal(DEFAULT_MODEL_CONFIG_URL, 'https://vids.ravenhash.org/config');
     assert.equal(isAllowedConfigUrl(DEFAULT_MODEL_CONFIG_URL), true);
 
     const store = createModelConfigStore({ storage: createStorage() });
@@ -84,6 +98,11 @@ test('默认更新源写死为 artconfig.ravenhash.org 的 /config', () => {
     assert.equal(status.fetchedAt, null);
     assert.equal(status.modelCount, DEFAULT_MODEL_CONFIG.models.length);
     assert.equal(status.refreshIntervalMs, DEFAULT_REFRESH_INTERVAL_MS);
+
+    const migrated = createModelConfigStore({
+        storage: createStorage({ [MODEL_CONFIG_URL_KEY]: 'https://artconfig.ravenhash.org/config' })
+    });
+    assert.equal(migrated.getStatus().url, 'https://vids.ravenhash.org/config');
 });
 
 test('localStorage 里的地址覆盖默认源，清空则显式关闭远端更新', () => {
@@ -446,4 +465,15 @@ test('catalog scope survives parsing and cache restart when the managed catalog 
         { hosts: ['art.ravenhash.org'], kinds: ['audio'] }]) {
         assert.equal(readModelConfig({ ...raw, catalogScope: scope }), null);
     }
+});
+
+test('readModelConfig preserves and validates multi-scope catalogScopes', () => {
+    const catalogScopes = [
+        { hosts: ['ai.ravenhash.org'], kinds: ['image', 'video', 'text'] },
+        { hosts: ['art.ravenhash.org'], kinds: ['video'] }
+    ];
+    const parsed = readModelConfig({ schemaVersion: 1, catalogMode: 'remote', catalogScopes, models: [] });
+    assert.deepEqual(parsed.catalogScopes, catalogScopes);
+    assert.equal(readModelConfig({ schemaVersion: 1, catalogMode: 'remote', catalogScopes: [], models: [] }), null);
+    assert.equal(readModelConfig({ schemaVersion: 1, catalogMode: 'remote', catalogScopes: [{ hosts: ['*.invalid'], kinds: ['video'] }], models: [] }), null);
 });

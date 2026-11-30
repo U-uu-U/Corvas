@@ -9,7 +9,7 @@ const metric = { model: 'm', state: 'available', reason: 'recent', samples: ['su
     validUntil: new Date(now + 180000).toISOString(), lastCompletedAt: checkedAt };
 
 test('public catalog has only explicit summary fields for the exact model/site', () => {
-    const config = { models: [{ kind: 'video', catalog: { model: 'm', hosts: ['art.ravenhash.org', 'cart.ravenhash.org'] },
+    const config = { models: [{ kind: 'video', catalog: { model: 'm', hosts: ['art.ravenhash.org', 'ai.ravenhash.org'] },
         generationHealth: [{ key: 'injected' }] }] };
     const result = withCatalogGenerationHealth(config, { 'art.ravenhash.org': { checkedAt,
         models: [{ ...metric, credentials: 'secret', price: 5, records: [{ user: 'private' }] }] } }, now);
@@ -17,7 +17,7 @@ test('public catalog has only explicit summary fields for the exact model/site',
     assert.equal(art.state, 'available');
     assert.equal(cart.state, 'unknown');
     assert.doesNotMatch(JSON.stringify(result), /secret|price|private|records|injected/);
-    assert.deepEqual(selectGenerationHealth(result.models[0], 'https://cart.ravenhash.org/v1'), { ...cart, sampleDurationsSeconds: [] });
+    assert.deepEqual(selectGenerationHealth(result.models[0], 'https://ai.ravenhash.org/v1'), { ...cart, sampleDurationsSeconds: [] });
     assert.equal(selectGenerationHealth(result.models[0], 'https://art.ravenhash.org.evil/v1'), null);
 });
 test('cached metrics expire at both server and client; durations stay explicitly unknown', () => {

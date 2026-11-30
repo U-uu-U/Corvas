@@ -42,6 +42,18 @@ export function createAudioPlayer(manager, item) {
         if (audio) return audio;
         const product = manager._getMediaProduct(item.data);
         if (!product?.filePath && !product?.url) return null;
+        let sourceUrl = '';
+        if (product.filePath) {
+            sourceUrl = `local-res://${encodeURIComponent(product.filePath)}`;
+        } else {
+            try {
+                const parsed = new URL(String(product.url || ''));
+                if (!['http:', 'https:', 'local-res:', 'blob:'].includes(parsed.protocol)) return null;
+                sourceUrl = parsed.href;
+            } catch {
+                return null;
+            }
+        }
         audio = document.createElement('audio');
         audio.dataset.canvasAudioId = item.data.id;
         audio.preload = 'metadata';
@@ -49,7 +61,7 @@ export function createAudioPlayer(manager, item) {
         audio.muted = item.audioMuted === true;
         for (const event of ['play', 'pause', 'ended', 'timeupdate', 'loadedmetadata', 'volumechange']) audio.addEventListener(event, refresh);
         audio.addEventListener('error', fail);
-        audio.src = product.filePath ? `local-res://${encodeURIComponent(product.filePath)}` : product.url;
+        audio.src = sourceUrl;
         document.body.append(audio);
         return audio;
     };

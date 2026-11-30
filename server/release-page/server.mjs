@@ -60,17 +60,27 @@ export function parseRange(header, size) {
 
 export function createReleaseServer({ dataDir = process.env.RELEASE_DATA_DIR || '/var/lib/corvas-releases', staticDir = HERE } = {}) {
     let currentText, currentInfo;
-    function current() {
-        const text = fs.readFileSync(path.join(dataDir, 'current.json'), 'utf8');
+    function currentOrNull() {
+        const currentFile = path.join(dataDir, 'current.json');
+        if (!fs.existsSync(currentFile)) { currentText = undefined; currentInfo = null; return null; }
+        const text = fs.readFileSync(currentFile, 'utf8');
         if (text !== currentText) {
             const info = readRelease(dataDir, JSON.parse(text).version);
             currentInfo = info; currentText = text;
         }
         return currentInfo;
     }
+    function current() {
+        const info = currentOrNull();
+        if (!info) throw new Error('No release published yet');
+        return info;
+    }
     function updates() {
-        const published = current();
-        return fs.readdirSync(path.join(dataDir, 'releases'), { withFileTypes: true })
+        const published = currentOrNull();
+        if (!published) return [];
+        const releasesDir = path.join(dataDir, 'releases');
+        if (!fs.existsSync(releasesDir)) return [];
+        return fs.readdirSync(releasesDir, { withFileTypes: true })
             .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && VERSION.test(entry.name))
             .flatMap(entry => {
                 try {
@@ -96,8 +106,8 @@ export function createReleaseServer({ dataDir = process.env.RELEASE_DATA_DIR || 
             if (route !== raw || route.includes('..') || route.includes('\\') || route.includes('//')) throw new Error('Invalid path');
         } catch { return respond(req, res, 400, 'Invalid path', 'text/plain'); }
         try {
-            if (route === `${PREFIX}/health`) return respond(req, res, 200, JSON.stringify({ ok: true, version: current().version }), 'application/json', { 'cache-control': 'no-store' });
-            if (route === PREFIX || route === `${PREFIX}/`) return respond(req, res, 200, releasePage(current()), 'text/html; charset=utf-8', { 'cache-control': 'no-cache' });
+            if (route === `${PREFIX}/health`) return respond(req, res, 200, JSON.stringify({ ok: true, version: currentOrNull()?.version || null }), 'application/json', { 'cache-control': 'no-store' });
+            if (route === PREFIX || route === `${PREFIX}/`) return respond(req, res, 200, releasePage(currentOrNull()), 'text/html; charset=utf-8', { 'cache-control': 'no-cache' });
             if ([`${PREFIX}/style.css`, `${PREFIX}/icon.png`].includes(route)) {
                 const image = route.endsWith('.png');
                 return respond(req, res, 200, fs.readFileSync(path.join(staticDir, image ? 'icon.png' : 'style.css')), image ? 'image/png' : 'text/css; charset=utf-8', { 'cache-control': 'public, max-age=3600' });

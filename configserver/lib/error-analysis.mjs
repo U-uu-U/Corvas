@@ -135,7 +135,7 @@ export function createErrorAnalysis({ dataDir, requestDiagnostics, callApi = cal
         pending = (async () => {
             trim();
             let collected = 0;
-            for (const site of ['art', 'cart']) {
+            for (const site of ['art', 'ai']) {
                 if (stopping || !settings.enabled) break;
                 const review = await requestDiagnostics.get(site, null, { review: true });
                 if (review.status !== 200) continue;

@@ -1,4 +1,7 @@
 import { inferProviderCapability, normalizeProviderCapability } from '../src/provider-capabilities.js';
+import relaySites from './relay-sites.cjs';
+
+export const isRetiredProvider = provider => relaySites.isRetiredRelay(provider?.endpoint);
 
 const MODEL_KINDS = new Set(['image', 'video', 'text']);
 
@@ -7,6 +10,7 @@ export function isRemoteCatalog(config) {
 }
 
 export function providerAllowsModel(provider, model) {
+    if (provider?.relayAccount?.enabled === false) return false;
     const available = provider?.modelAvailability?.models;
     return !Array.isArray(available) || available.includes(model);
 }
@@ -63,17 +67,19 @@ function accountKind(config, provider, hostname) {
 export function isCatalogManaged(config, provider) {
     if (provider?.modelCatalog === 'remote') return true;
     if (!isRemoteCatalog(config)) return false;
-    if (!Object.hasOwn(config, 'catalogScope')) return true;
+    if (!Object.hasOwn(config, 'catalogScopes') && !Object.hasOwn(config, 'catalogScope')) return true;
     if (!provider) return false;
     const hostname = endpointHostname(provider.endpoint);
-    const scope = config.catalogScope;
-    if (!hostname || !Array.isArray(scope?.hosts)
-        || !scope.hosts.some(host => catalogHostname(host) === hostname)) return false;
-    return Array.isArray(scope.kinds) && scope.kinds.includes(accountKind(config, provider, hostname));
+    const scopes = Object.hasOwn(config, 'catalogScopes') ? config.catalogScopes : [config.catalogScope];
+    if (!hostname || !Array.isArray(scopes)) return false;
+    const kind = accountKind(config, provider, hostname);
+    return scopes.some(scope => Array.isArray(scope?.hosts)
+        && scope.hosts.some(host => catalogHostname(host) === hostname)
+        && Array.isArray(scope.kinds) && scope.kinds.includes(kind));
 }
 
 export function getCatalogProviderEntries(config, provider, { includeHidden = false } = {}) {
-    if (!isRemoteCatalog(config) || !provider) return [];
+    if (!isRemoteCatalog(config) || !provider || isRetiredProvider(provider)) return [];
     const hostname = endpointHostname(provider.endpoint);
     if (!hostname) return [];
     const selected = new Map();
@@ -128,13 +134,13 @@ export function expandCatalogProviders(config, providers, { includeHidden = fals
     const accounts = Array.isArray(providers) ? providers : [];
 
     return accounts.flatMap(provider => {
-        if (!provider || !provider.id) return [];
+        if (!provider || !provider.id || isRetiredProvider(provider) || provider.relayAccount?.enabled === false) return [];
         if (!isCatalogManaged(config, provider)) return expandLegacyProviders([provider])
             .filter(option => providerAllowsModel(provider, option.model));
         if (!isRemoteCatalog(config)) return [];
         const hostname = endpointHostname(provider.endpoint);
         if (!hostname) return [];
-        const kind = config.catalogScope ? accountKind(config, provider, hostname) : null;
+        const kind = config.catalogScope || config.catalogScopes ? accountKind(config, provider, hostname) : null;
         const entries = getCatalogProviderEntries(config, kind ? { ...provider, kind } : provider, { includeHidden });
         return entries.filter(entry => providerAllowsModel(provider, catalogModel(entry))).map(entry => {
             const model = catalogModel(entry);

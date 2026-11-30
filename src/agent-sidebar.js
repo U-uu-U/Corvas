@@ -32,7 +32,9 @@ import {
     parseAgentImageCompilationResponse
 } from './agent-image-generation.js';
 import { reconcileApiConfig } from './api-config-recovery.js';
-import { mergeRelayAccounts } from './relay-account-config.js';
+import { mergeRelayAccounts, synchronizeRelayAccounts } from './relay-account-config.js';
+import { applyAccountCommand } from './account-config-command.js';
+import relaySites from '../shared/relay-sites.cjs';
 import { createSiteLogin } from './site-login.js';
 import { createRelayKeyPicker } from './relay-key-picker.js';
 import { CANCELED_IMAGE_REFERENCES } from './node-types.js';
@@ -44,13 +46,14 @@ import { canRecoverGenerationTask, generationFailureError, formatClientGeneratio
 import { showStatusNotification } from './status-notification.js';
 import errorReportContract from '../shared/error-report-contract.cjs';
 import { createApplicationLauncher, createHunyuanPanel } from './hunyuan-accounts.js';
+import { createApplicationCenter } from './application-center.js';
 import { createRhinoPanel } from './rhino-workbench.js';
 import { createBlenderPanel } from './blender-workbench.js';
 import { describeVideoModelProfile, resolveVideoProfileParameters } from '../shared/video-model-profiles.mjs';
 import { isVideoGenerationAvailable } from '../shared/video-generation-availability.mjs';
 import { getModelPresentation, describeModelPresentation, formatModelSalePrice, formatModelSalePriceDetails } from '../shared/model-presentation.mjs';
 import { modelConfigStore } from './model-config.js';
-import { catalogProviderKinds, expandCatalogProviders, getCatalogProviderEntries, isCatalogManaged, isRemoteCatalog, providerAllowsModel, resolveCatalogDefaultProvider } from '../shared/model-catalog.mjs';
+import { catalogProviderKinds, expandCatalogProviders, getCatalogProviderEntries, isCatalogManaged, isRemoteCatalog, isRetiredProvider, providerAllowsModel, resolveCatalogDefaultProvider } from '../shared/model-catalog.mjs';
 import {
     mergeImageProfile,
     resolveVideoModelProfile,
@@ -79,19 +82,21 @@ import {
 } from './agent-conversations.js';
 
 const DEFAULT_TEMPLATES = {
+    'enterprise-video': { name: '企业站 视频', capability: 'video', type: 'openai', endpoint: 'https://vids.ravenhash.org/v1', model: '' },
+    'enterprise-image': { name: '企业站 生图', capability: 'image', type: 'openai', endpoint: 'https://vids.ravenhash.org/v1', model: '' },
+    'enterprise-text': { name: '企业站 文字', capability: 'text', type: 'openai', endpoint: 'https://vids.ravenhash.org/v1', model: '' },
     'ravenhash-text': { name: 'RavenHash Text', capability: 'text', type: 'openai', endpoint: 'https://ai.ravenhash.org/v1', model: '' },
     ravenhash: { name: 'RavenHash Image', capability: 'image', type: 'openai', endpoint: 'https://ai.ravenhash.org/v1', model: 'gpt-image-2' },
-    'ravenhash-video': { name: 'RavenHash Video', capability: 'video', type: 'openai', endpoint: 'https://art.ravenhash.org/v1', model: 'doubao-seedance-2-0' },
-    'ravenhash-video-cart': { name: 'RavenHash 新站', capability: 'video', type: 'openai', endpoint: 'https://cart.ravenhash.org/v1', model: '' }
+    'ravenhash-video-ai': { name: 'New API 视频', capability: 'video', type: 'openai', endpoint: 'https://ai.ravenhash.org/v1', model: '' }
 };
 
 function normalizeRavenHashEndpoint(endpoint) {
     let value = String(endpoint || '').trim().replace(/\/+$/, '');
-    if (/^(?:ai|art|cart)\.ravenhash\.org(?:[/:?#]|$)/i.test(value)) value = `https://${value}`;
+    if (/^(?:vids|ai|art|cart)\.ravenhash\.org(?:[/:?#]|$)/i.test(value)) value = `https://${value}`;
     try {
         const url = new URL(value);
         if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
-            && ['ai.ravenhash.org', 'art.ravenhash.org', 'cart.ravenhash.org'].includes(url.hostname)) {
+            && ['vids.ravenhash.org', 'ai.ravenhash.org', 'art.ravenhash.org', 'cart.ravenhash.org'].includes(url.hostname)) {
             if (!url.pathname || url.pathname === '/') url.pathname = '/v1';
             return url.toString().replace(/\/+$/, '');
         }
@@ -102,7 +107,7 @@ function normalizeRavenHashEndpoint(endpoint) {
 function providerSalePricePresentation(provider, profile) {
     let host = '';
     try { host = new URL(provider.endpoint).hostname.toLowerCase(); } catch { /* Unconfigured endpoint. */ }
-    const priceSiteLabel = { 'art.ravenhash.org': '老站', 'cart.ravenhash.org': '新站' }[host] || '';
+    const priceSiteLabel = { 'art.ravenhash.org': '老站', 'ai.ravenhash.org': 'New API', 'vids.ravenhash.org': '企业站' }[host] || '';
     const salePricing = profile?.salePricing || null;
     if (!priceSiteLabel && !salePricing) return { salePricing, priceText: '', priceDetails: '', priceSiteLabel: '' };
     return {
@@ -369,7 +374,7 @@ export class AgentSidebar {
         });
         this.rhinoPanel = createRhinoPanel(handoffOptions('rhino'));
         this.blenderPanel = createBlenderPanel(handoffOptions('blender'));
-        this.applicationLauncher = createApplicationLauncher({ onSelect: mode => {
+        const selectApplication = async mode => {
             if (mode === 'settings') {
                 this._closeAgentHeaderPopovers();
                 this.setMode(this.currentMode === 'settings' && document.body.classList.contains('agent-open')
@@ -385,10 +390,23 @@ export class AgentSidebar {
                 if (!api) throw new Error('请重启 Corvas 后打开网页创作平台');
                 return api.open(mode);
             }
+            if (mode.startsWith('app-')) return window.flowCanvas?.applications?.open({ id: mode });
             this.setMode(mode);
             if (mode === 'rhino') this.rhinoPanel?.launch();
             if (mode === 'blender') this.blenderPanel?.launch();
-        } });
+        };
+        this.applicationCenter = createApplicationCenter({
+            getContext: () => {
+                const references = (this.options.getSelectedCanvasEntries?.() || []).map(entry => ({
+                    id: entry.id, name: entry.title || entry.displayName || entry.name || entry.filePath?.split(/[\\/]/).pop() || entry.id
+                }));
+                return { projectId: this.options.getActiveProjectId?.() ?? null, name: this.options.getActiveProjectName?.(),
+                    references, referenceNodeIds: [...new Set(references.map(entry => entry.id))] };
+            }, flushBoard: () => this.options.flushBoard?.(), onOpenBuiltin: selectApplication,
+            onChanged: applications => this.applicationLauncher?.update(applications),
+            onConnections: () => { this.setMode('settings', 'creation'); document.getElementById('mcpClientSettings')?.scrollIntoView({ block: 'start' }); }
+        });
+        this.applicationLauncher = createApplicationLauncher({ onSelect: selectApplication, onManage: kind => this.applicationCenter.show(kind) });
         this._bindAgentSidebarResize();
         this._syncHudState();
         this.siteLogin = createSiteLogin({ getProviders: () => this.providers, onManualSetup: () => {
@@ -414,14 +432,33 @@ export class AgentSidebar {
         window.flowCanvas?.apiConfig?.onRelayAccountSelection?.(catalog => this.relayKeyPicker.select(catalog));
         window.flowCanvas?.apiConfig?.onRelayAccount?.(account => {
             this.relayAccountSync = this.relayAccountSync.catch(() => {}).then(() => this._connectRelayAccount(account));
-            return this.relayAccountSync;
+            // Electron contextBridge does not preserve custom properties on rejected Errors.
+            return this.relayAccountSync.catch(error => ({ success: false,
+                code: Object.hasOwn(relaySites.ACCOUNT_ERRORS, error?.code || '') ? error.code : 'RELAY_IMPORT_FAILED' }));
+        });
+        window.flowCanvas?.apiConfig?.onCommand?.(command => {
+            this.relayAccountSync = this.relayAccountSync.catch(() => {}).then(() => this._applyAccountCommand(command));
+            return this.relayAccountSync.catch(error => ({ success: false, code: error?.code || 'ACCOUNT_COMMIT_FAILED' }));
         });
         this._restoreAgentConversation(this.activeProjectCacheKey);
         this._restorePendingAgentAttachments();
         this._connectAgentRuntime();
         void this.apiConfigReady.then(() => { this.hunyuanWorkflowReady = true; this._syncHunyuanWorkflowContext(); });
-        this.runtimePageHide = () => { this.runtimeClient?.dispose(); clearInterval(this.errorAnalysisTimer); this.errorAnalysisTimer = null; };
-        this.runtimePageShow = () => { this._connectAgentRuntime(); this._startErrorAnalysisPolling(); };
+        this.runtimePageHide = () => {
+            this.runtimeClient?.dispose();
+            clearInterval(this.errorAnalysisTimer);
+            this.errorAnalysisTimer = null;
+            clearInterval(this.browserSyncTimer);
+            this.browserSyncTimer = null;
+        };
+        this.runtimePageShow = () => {
+            this._connectAgentRuntime();
+            this._startErrorAnalysisPolling();
+            if (!this.browserSyncTimer) {
+                this._pollBrowserSyncEvents();
+                this.browserSyncTimer = setInterval(() => this._pollBrowserSyncEvents(), 4000);
+            }
+        };
         this._startErrorAnalysisPolling();
         window.addEventListener('pagehide', this.runtimePageHide);
         window.addEventListener('pageshow', this.runtimePageShow);
@@ -430,8 +467,10 @@ export class AgentSidebar {
         window.flowCanvas?.mcp?.onVideoProgress?.((event) => this._handleVideoProgress(event));
         this._pollBrowserSyncEvents();
         this.browserSyncTimer = setInterval(() => this._pollBrowserSyncEvents(), 4000);
+        this._renderDynamicSiteChips();
         // CONFIG 更新后同步 Agent 模型选择器。
         modelConfigStore.subscribe((_config, _status, reason) => {
+            this._renderDynamicSiteChips?.();
             this._renderAgentComposerModels();
             if (['refresh', 'cache', 'reset'].includes(reason)) {
                 this._renderProviderList();
@@ -3429,7 +3468,7 @@ export class AgentSidebar {
                 <article class="agent-task-item status-${status}">
                     <div class="agent-task-item-topline">
                         <span class="agent-task-kind">${task.kind === 'video' ? '视频' : '图片'}</span>
-                        <span class="agent-task-status"><i aria-hidden="true"></i>${syncStageLabel}</span>
+                        <span class="agent-task-status"><i aria-hidden="true"></i>${this._escapeTaskText(syncStageLabel)}</span>
                         <time>${this._escapeTaskText(this._formatTaskTime(task.updatedAt || task.createdAt))}</time>
                     </div>
                     <div class="agent-task-prompt-row">
@@ -4088,6 +4127,14 @@ export class AgentSidebar {
                 capability: inferProviderCapability(provider)
             }));
             this._applyLoadedGlobalConfig(reconciled.globalConfig);
+            for (const kind of ['text', 'image', 'video']) {
+                const key = `${kind}ProviderId`;
+                const sourceId = String(this.globalConfig[key] || '').split('::model:')[0];
+                const account = this.providers.find(provider => provider.id === sourceId);
+                if (account && this._isInactiveEditionAccount(account)) {
+                    this.globalConfig[key] = null;
+                }
+            }
             this.apiConfigRevision = Math.max(1, Number(reconciled.revision) || 1);
             this.apiConfigUpdatedAt = loaded.config?.updatedAt || this.apiConfigUpdatedAt || new Date().toISOString();
             this._ensureProviderRoles();
@@ -4118,42 +4165,91 @@ export class AgentSidebar {
         }
     }
 
+    async _applyAccountCommand(command) {
+        await this.apiConfigReady;
+        if (!window.flowCanvas?.apiConfig?.commit) throw relaySites.accountError('ACCOUNT_COMMIT_FAILED');
+        const previous = this._apiConfigSnapshot();
+        const next = applyAccountCommand(previous, modelConfigStore.getConfig(), command);
+        clearTimeout(this.apiConfigSaveTimer);
+        this.providers = next.providers;
+        this.globalConfig = next.globalConfig;
+        this.apiConfigRevision = previous.revision + 1;
+        this.apiConfigUpdatedAt = new Date().toISOString();
+        const revision = this.apiConfigRevision;
+        try {
+            const result = await window.flowCanvas.apiConfig.commit(this._apiConfigSnapshot(), previous.revision);
+            if (!result?.success) throw relaySites.accountError(result?.code === 'ACCOUNT_CONFIG_CONFLICT' ? result.code : 'ACCOUNT_COMMIT_FAILED');
+        } catch (error) {
+            if (this.apiConfigRevision === revision) {
+                this.providers = previous.providers; this.globalConfig = previous.globalConfig;
+                this.apiConfigRevision = previous.revision; this.apiConfigUpdatedAt = previous.updatedAt;
+            }
+            throw relaySites.accountError(error?.code === 'ACCOUNT_CONFIG_CONFLICT' ? error.code : 'ACCOUNT_COMMIT_FAILED');
+        }
+        this._clearMigratedLocalApiConfig(); this._writeLocalApiConfig();
+        this._renderProviderList(); this._renderAgentComposerModels();
+        return { success: true };
+    }
+
     async _connectRelayAccount(account) {
-        const verificationDeadline = Date.now() + 25000;
-        const accounts = Array.isArray(account) ? account : [account];
-        account = accounts[0];
+        const selection = ['selection', 'refresh'].includes(account?.mode) ? account : null;
+        const accounts = selection ? selection.accounts : Array.isArray(account) ? account : [account];
+        const site = selection?.site || accounts?.[0]?.site;
+        if (!Array.isArray(accounts) || accounts.length > 100 || !relaySites.IMPORTABLE_SITES[site]) throw new Error('Invalid relay accounts');
         await this.apiConfigReady;
         const bridge = window.flowCanvas?.apiConfig;
-        if (!bridge?.save) throw new Error('API config storage unavailable');
-        if (!catalogProviderKinds(modelConfigStore.getConfig(), `https://${account.site}.ravenhash.org/v1`).length) {
+        if (!bridge?.save) throw relaySites.accountError('RELAY_CLIENT_UNAVAILABLE');
+        const endpoint = `${relaySites.SITES[site].origin}/v1`;
+        if (accounts.length && !catalogProviderKinds(modelConfigStore.getConfig(), endpoint).length) {
             await modelConfigStore.refresh({ force: true, reason: 'relay-account' });
         }
-        const validated = mergeRelayAccounts({ providers: [], globalConfig: {} }, modelConfigStore.getConfig(),
+        if (accounts.length) mergeRelayAccounts({ providers: [], globalConfig: {} }, modelConfigStore.getConfig(),
             accounts.map(account => ({ ...account, modelAvailability: undefined })));
-        if (!window.flowCanvas?.ai?.fetchModels) throw new Error('无法核验 API Key 的模型权限，请重启画布后重试');
-        const checkedAccounts = [];
-        for (const selected of accounts) {
-            const provider = validated.providers.find(provider => provider.relayAccount?.site === selected.site
-                && provider.relayAccount?.userId === selected.userId && provider.relayAccount?.tokenId === selected.tokenId);
+        if (accounts.length && !window.flowCanvas?.ai?.fetchModels) throw relaySites.accountError('RELAY_CLIENT_UNAVAILABLE');
+        const verificationDeadline = Date.now() + 50000;
+        const checkedAccounts = new Array(accounts.length);
+        let index = 0, failed = false;
+        const verify = async selected => {
             const remaining = verificationDeadline - Date.now();
-            const timeoutError = () => new Error('API Key 模型权限核验超时，请稍后重试或减少一次导入的 Key 数量');
+            const timeoutError = () => relaySites.accountError('RELAY_PERMISSION_CHECK_TIMEOUT');
             if (remaining <= 0) throw timeoutError();
             let timer;
             let result;
             try {
                 result = await Promise.race([
-                    window.flowCanvas.ai.fetchModels({ type: 'openai', endpoint: provider.endpoint, apiKey: selected.apiKey }),
+                    window.flowCanvas.ai.fetchModels({ type: 'openai', endpoint: `${relaySites.SITES[selected.site].origin}/v1`, apiKey: selected.apiKey }),
                     new Promise((_, reject) => { timer = setTimeout(() => reject(timeoutError()), remaining); })
                 ]);
             } finally { clearTimeout(timer); }
-            if (!result?.success || !Array.isArray(result.models)) throw new Error('API Key 模型权限核验失败，请重试导入');
-            checkedAccounts.push({ ...selected, modelAvailability: {
+            if (!result?.success || !Array.isArray(result.models)) {
+                throw relaySites.accountError(result?.code === 'RH_QUOTA_EXHAUSTED' ? 'RELAY_INSUFFICIENT_BALANCE' : 'RELAY_PERMISSION_CHECK_FAILED');
+            }
+            return { ...selected, modelAvailability: {
                 models: [...new Set(result.models.filter(model => typeof model === 'string' && model.trim()).map(model => model.trim()))],
                 checkedAt: new Date().toISOString()
-            } });
-        }
+            } };
+        };
+        await Promise.all(Array.from({ length: Math.min(3, accounts.length) }, async () => {
+            while (!failed && index < accounts.length) {
+                const current = index++;
+                try { checkedAccounts[current] = await verify(accounts[current]); }
+                catch (error) { failed = true; throw error; }
+            }
+        }));
         const previous = this._apiConfigSnapshot();
-        const next = mergeRelayAccounts(previous, modelConfigStore.getConfig(), checkedAccounts);
+        const next = selection ? synchronizeRelayAccounts(previous, modelConfigStore.getConfig(), { ...selection, accounts: checkedAccounts })
+            : mergeRelayAccounts(previous, modelConfigStore.getConfig(), checkedAccounts);
+        const bindings = providers => providers.map(provider => {
+            if (!provider.modelAvailability) return provider;
+            const { checkedAt: _checkedAt, ...availability } = provider.modelAvailability;
+            return { ...provider, modelAvailability: availability };
+        });
+        if (JSON.stringify(bindings(next.providers)) === JSON.stringify(bindings(previous.providers))
+            && JSON.stringify(next.globalConfig) === JSON.stringify(previous.globalConfig)) {
+            this.providers = next.providers;
+            this.siteLogin?.render();
+            return { success: true };
+        }
         clearTimeout(this.apiConfigSaveTimer);
         this.providers = next.providers;
         this.globalConfig = next.globalConfig;
@@ -4170,7 +4266,7 @@ export class AgentSidebar {
                 this.apiConfigRevision = previous.revision;
                 this.apiConfigUpdatedAt = previous.updatedAt;
             }
-            throw new Error('Relay account could not be saved');
+            throw relaySites.accountError('RELAY_CONFIG_SAVE_FAILED');
         }
         this._clearMigratedLocalApiConfig();
         this._writeLocalApiConfig();
@@ -4243,8 +4339,15 @@ export class AgentSidebar {
         return [...new Set(source.map(model => String(model || '').trim()).filter(Boolean))];
     }
 
+    _isInactiveEditionAccount(provider) {
+        if (isRetiredProvider(provider)) return true;
+        if (provider?.relayAccount?.site && relaySites.SITES[provider.relayAccount.site]?.active === false) return true;
+        return false;
+    }
+
     _providerVariants(options) {
-        return expandCatalogProviders(modelConfigStore.getConfig(), this.providers, options);
+        const activeAccounts = this.providers.filter(provider => !this._isInactiveEditionAccount(provider));
+        return expandCatalogProviders(modelConfigStore.getConfig(), activeAccounts, options);
     }
 
     _selectionUsesProvider(selectionId, providerId) {
@@ -4273,13 +4376,22 @@ export class AgentSidebar {
         const currentTextProvider = this._findProvider(this.globalConfig.textProviderId);
         const currentImageProvider = this._findProvider(this.globalConfig.imageProviderId);
         const currentVideoProvider = this._findProvider(this.globalConfig.videoProviderId);
-        if (!currentTextProvider || !this._isTextProvider(currentTextProvider)) {
+        // Remote model variants are unavailable during fallback startup. Preserve
+        // the saved selection using its account identity until CONFIG arrives.
+        const preserveRemoteSelection = kind => {
+            const sourceId = String(this.globalConfig[`${kind}ProviderId`] || '').split('::model:')[0];
+            const account = this.providers.find(provider => provider.id === sourceId);
+            return account?.modelCatalog === 'remote' && !this._isInactiveEditionAccount(account)
+                && account.relayAccount?.enabled !== false && providerHasCapability(account, kind);
+        };
+        if (!preserveRemoteSelection('text') && (!currentTextProvider || !this._isTextProvider(currentTextProvider))) {
             this.globalConfig.textProviderId = this._getDefaultTextProviderId();
         }
-        if (!currentImageProvider || !this._isImageProvider(currentImageProvider)) {
+        if (!preserveRemoteSelection('image') && (!currentImageProvider || !this._isImageProvider(currentImageProvider))) {
             this.globalConfig.imageProviderId = this._getDefaultImageProviderId();
         }
-        if (!currentVideoProvider || !this._isVideoProvider(currentVideoProvider) || !isVideoGenerationAvailable(currentVideoProvider)) {
+        if (!preserveRemoteSelection('video') && (!currentVideoProvider || !this._isVideoProvider(currentVideoProvider)
+            || !isVideoGenerationAvailable(currentVideoProvider))) {
             this.globalConfig.videoProviderId = null;
         }
     }
@@ -4347,7 +4459,7 @@ export class AgentSidebar {
         const selected = binding?.providerId ? this._findProvider(binding.providerId) : null;
         const sourceId = binding?.sourceProviderId || selected?.sourceProviderId || selected?.id || binding?.providerId;
         const source = this.providers.find(provider => provider.id === sourceId) || selected;
-        if (!source) return null;
+        if (!source || this._isInactiveEditionAccount(source)) return null;
         const model = binding.model || selected?.model || source.model;
         if (!providerAllowsModel(source, model)) return null;
         return {
@@ -4459,6 +4571,7 @@ export class AgentSidebar {
     }
 
     _showMissingTextProviderDialog() {
+        this._closeMissingTextProviderDialog?.();
         return new Promise(resolve => {
             document.querySelector('.agent-provider-guide-overlay')?.remove();
             const overlay = document.createElement('div');
@@ -4480,10 +4593,12 @@ export class AgentSidebar {
                 </section>
             `;
             const finish = () => {
+                if (this._closeMissingTextProviderDialog === finish) this._closeMissingTextProviderDialog = null;
                 document.removeEventListener('keydown', onKeyDown);
                 overlay.remove();
                 resolve(false);
             };
+            this._closeMissingTextProviderDialog = finish;
             const onKeyDown = event => {
                 if (event.key === 'Escape') finish();
             };
@@ -4631,6 +4746,7 @@ export class AgentSidebar {
         this.formCapabilityAuto = !provider;
         this.formEndpointEdited = Boolean(provider);
         this._resetFetchedModels();
+        this._renderDynamicSiteChips?.();
 
         // 清除芯片选中态
         document.querySelectorAll('.agent-template-chip').forEach(c => c.classList.remove('active'));
@@ -4676,14 +4792,15 @@ export class AgentSidebar {
         this.modelFormRequestVersion = (this.modelFormRequestVersion || 0) + 1;
         this.formCapabilityAuto = false;
         const tpl = DEFAULT_TEMPLATES[id] || DEFAULT_TEMPLATES.ravenhash;
-        const keepEndpoint = this.formEndpointEdited && id !== 'ravenhash-video-cart';
+        const stationTemplate = id === 'ravenhash-video-ai';
+        const keepEndpoint = this.formEndpointEdited && !stationTemplate;
         if (this.formName) this.formName.value = tpl.name;
         this.formAutoName = tpl.name;
         if (this.formCapability) this.formCapability.value = tpl.capability;
         if (this.formType) this.formType.value = tpl.type;
         if (this.formEndpoint && !keepEndpoint) {
             this.formEndpoint.value = tpl.endpoint;
-            this.formEndpointEdited = id === 'ravenhash-video-cart';
+            this.formEndpointEdited = stationTemplate;
         }
         if (this.formModel) this.formModel.value = tpl.model;
         this._resetModelSlots(Array.isArray(tpl.models) ? tpl.models.slice(1) : []);
@@ -4693,12 +4810,51 @@ export class AgentSidebar {
         this._syncFormCatalog();
     }
 
+    _renderDynamicSiteChips() {
+        const container = typeof document?.querySelector === 'function' ? document.querySelector('.agent-template-chips') : null;
+        if (!container || typeof container.appendChild !== 'function') return;
+        container.querySelectorAll?.('[data-config-site-id]')?.forEach?.(node => node.remove());
+        const sites = Array.isArray(modelConfigStore.getConfig()?.sites) ? modelConfigStore.getConfig().sites : [];
+        const primaryHost = new URL(relaySites.SITES[relaySites.PRIMARY_SITE].origin).hostname;
+        for (const site of sites) {
+            if (!site?.origin || site.host === primaryHost || site.host === 'ai.ravenhash.org') continue;
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'agent-template-chip';
+            chip.setAttribute('data-config-site-id', site.id);
+            chip.textContent = site.name || site.host;
+            chip.title = `${site.origin} (${site.adapterType})`;
+            chip.addEventListener('click', () => {
+                this.modelFormRequestVersion = (this.modelFormRequestVersion || 0) + 1;
+                this.formCapabilityAuto = true;
+                this.formEndpointEdited = true;
+                if (this.formName) this.formName.value = site.name || site.host;
+                this.formAutoName = this.formName?.value || '';
+                if (this.formType) {
+                    const protos = Array.isArray(site.protocols) ? site.protocols : [];
+                    if (protos.length === 1 && protos[0] === 'anthropic-messages') this.formType.value = 'anthropic';
+                    else if (protos.length === 1 && protos[0] === 'gemini-native') this.formType.value = 'google';
+                    else this.formType.value = 'openai';
+                }
+                if (this.formEndpoint) this.formEndpoint.value = `${site.origin}${site.apiBasePath || '/v1'}`;
+                this._resetFetchedModels();
+                this.formCatalogBinding = null;
+                this.formCatalogManaged = false;
+                this._syncFormCatalog({ autoCapability: true });
+                document.querySelectorAll('.agent-template-chip').forEach(c => c.classList.remove('active'));
+                chip.classList.add('active');
+            });
+            container.appendChild(chip);
+        }
+    }
+
     _providerKeySite() {
+        const fallback = relaySites.PRIMARY_SITE;
         try {
             const url = new URL(normalizeRavenHashEndpoint(this.formEndpoint?.value));
-            if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return 'ai';
-            return { 'art.ravenhash.org': 'art', 'cart.ravenhash.org': 'cart', 'ai.ravenhash.org': 'ai' }[url.hostname] || 'ai';
-        } catch { return 'ai'; }
+            if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return fallback;
+            return { 'vids.ravenhash.org': 'vids', 'art.ravenhash.org': 'art', 'ai.ravenhash.org': 'ai' }[url.hostname] || fallback;
+        } catch { return fallback; }
     }
 
     async _openProviderKeySite() {
@@ -4741,7 +4897,7 @@ export class AgentSidebar {
         }
         const { provider, entries, managed } = this._formCatalogState();
         if (this.getApiBtn) {
-            const siteName = { ai: 'RavenHash', art: 'RavenHash 老站', cart: 'RavenHash 新站' }[this._providerKeySite()];
+            const siteName = { ai: 'New API', art: 'RavenHash 老站' }[this._providerKeySite()];
             this.getApiBtn.title = `在浏览器打开${siteName}`;
         }
         const binding = `${provider.endpoint}\n${provider.capability}`;
@@ -4907,21 +5063,50 @@ export class AgentSidebar {
         this._setModelFetchStatus('loading', '正在拉取模型列表...');
 
         try {
-            const result = await window.flowCanvas.ai.fetchModels({ type, endpoint, apiKey });
-            if (requestVersion !== this.modelFormRequestVersion) return;
-            if (!result?.success) {
-                throw new Error(result?.error || '模型列表接口没有返回可用结果');
+            let probed = null;
+            if (typeof window.flowCanvas?.ai?.probeSite === 'function') {
+                const candidate = await window.flowCanvas.ai.probeSite({ endpoint, apiKey, adapterType: 'auto' });
+                if (requestVersion !== this.modelFormRequestVersion) return;
+                if (candidate?.ok && Array.isArray(candidate.models)) probed = candidate;
             }
-
-            const models = Array.isArray(result.models)
-                ? [...new Set(result.models.map(model => String(model).trim()).filter(Boolean))]
-                : [];
+            let models = [];
+            let probeSummary = '';
+            if (probed) {
+                const normalizedEndpoint = `${probed.origin}${probed.apiBasePath || '/v1'}`;
+                if (this.formEndpoint && endpoint === probed.origin) this.formEndpoint.value = normalizedEndpoint;
+                if (this.formName && (!this.formName.value.trim() || this.formName.value === this.formAutoName)) {
+                    this.formName.value = probed.siteTitle || probed.host;
+                    this.formAutoName = this.formName.value;
+                }
+                if (this.formType && !this.editingProviderId) {
+                    if (probed.authMode === 'x-api-key') this.formType.value = 'anthropic';
+                    else if (probed.authMode === 'x-goog-api-key') this.formType.value = 'google';
+                }
+                const capability = this.formCapability?.value?.trim() || 'text';
+                const verifiedIds = Array.isArray(probed.keyModelIds) && probed.keyModelIds.length
+                    ? probed.keyModelIds
+                    : probed.models.map(item => item.modelId);
+                const matchingCap = probed.models
+                    .filter(item => item.kind === capability && (!probed.keyVerified || item.inKeyScope))
+                    .map(item => item.modelId);
+                models = managed ? verifiedIds : (matchingCap.length ? matchingCap : verifiedIds);
+                probeSummary = `[${probed.adapterType}] `;
+            } else {
+                const result = await window.flowCanvas.ai.fetchModels({ type, endpoint, apiKey });
+                if (requestVersion !== this.modelFormRequestVersion) return;
+                if (!result?.success) {
+                    throw new Error(result?.error || '模型列表接口没有返回可用结果');
+                }
+                models = Array.isArray(result.models)
+                    ? [...new Set(result.models.map(model => String(model).trim()).filter(Boolean))]
+                    : [];
+            }
             if (managed) {
                 this.formModelAvailability = { version: requestVersion, models: new Set(models), checkedAt: new Date().toISOString() };
                 this._syncFormCatalog();
                 const availableCount = this._formCatalogState().entries.filter(entry => this.formModelAvailability.models.has(entry.catalog.model)).length;
                 this._setModelFetchStatus(availableCount ? 'success' : 'error', availableCount
-                    ? `已拉取 ${models.length} 个模型，当前目录可用 ${availableCount} 个`
+                    ? `${probeSummary}已拉取 ${models.length} 个模型，当前目录可用 ${availableCount} 个`
                     : '当前 Key 在已发布目录中没有可用模型，请检查 Key 的分组权限');
                 return;
             }
@@ -4930,7 +5115,7 @@ export class AgentSidebar {
             }
 
             this._renderFetchedModelOptions(models);
-            this._setModelFetchStatus('success', `已拉取 ${models.length} 个模型，请从下拉框选择`);
+            this._setModelFetchStatus('success', `${probeSummary}已拉取 ${models.length} 个模型，请从下拉框选择`);
         } catch (err) {
             if (requestVersion !== this.modelFormRequestVersion) return;
             this._setModelFetchStatus('error', `拉取失败：${err.message || err}`);
@@ -4990,16 +5175,17 @@ export class AgentSidebar {
             ? { models: [...this.formModelAvailability.models], checkedAt: this.formModelAvailability.checkedAt }
             : sameCredentials ? previous.modelAvailability : undefined;
 
+        const enterpriseAuthFlag = relaySites.IS_ENTERPRISE_EDITION ? { enterpriseAuthorized: true } : {};
         if (this.editingProviderId) {
             const idx = this.providers.findIndex(p => p.id === this.editingProviderId);
             if (idx !== -1) {
                 this.providers[idx] = { ...this.providers[idx], id: this.editingProviderId, name, capability, type, endpoint, apiKey, model, models, modelCatalog,
-                    modelAvailability: availability };
+                    modelAvailability: availability, ...enterpriseAuthFlag };
             }
         } else {
             const newProvider = {
                 id: 'api_' + Date.now() + Math.random().toString(36).substr(2, 5),
-                name, capability, type, endpoint, apiKey, model, models, modelCatalog, modelAvailability: availability
+                name, capability, type, endpoint, apiKey, model, models, modelCatalog, modelAvailability: availability, ...enterpriseAuthFlag
             };
             this.providers.push(newProvider);
             if (this._isTextProvider(newProvider)) {
@@ -5044,7 +5230,7 @@ export class AgentSidebar {
         if (!this.providerListEl) return;
         this.providerListEl.innerHTML = '';
 
-        this.providers.forEach(p => {
+        this.providers.filter(p => !this._isInactiveEditionAccount(p) && !p.relayAccount).forEach(p => {
             const card = document.createElement('div');
             const isText = this._selectionUsesProvider(this.globalConfig.textProviderId, p.id);
             const isImage = this._selectionUsesProvider(this.globalConfig.imageProviderId, p.id);

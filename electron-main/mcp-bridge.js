@@ -8,8 +8,10 @@ const { app, net } = require('electron');
 const { publicVideoResult } = require('./video-result-privacy.cjs');
 const { readGeneratedMediaBody, downloadProgressReporter } = require('./generated-media-stream.cjs');
 const { PlanService, DEFAULT_MCP_CONFIG } = require('../shared/plan-service-core.cjs');
+const { normalizeMcpSecuritySettings, verifyBearerToken, isSensitiveSystemPath } = require('../shared/mcp-security-policy.cjs');
 const { WORKFLOW_TOOL_DEFINITIONS } = require('../shared/workflow-tools.cjs');
 const { HANDOFF_TOOL_DEFINITIONS } = require('../shared/handoff-tools.cjs');
+const { ACCOUNT_TOOL_DEFINITIONS } = require('../shared/account-tools.cjs');
 const { createModelConfigSnapshotReader } = require('./model-config-service.cjs');
 const { MCP_HTTP_PATH, mcpHttpUrl, handleMcpHttpRequest } = require('./mcp-http-server.cjs');
 const { isGlobalAiOpcModel, buildGlobalAiOpcBody, GlobalAiOpcAssets, LIMITS: GLOBALAIOPC_LIMITS } = require('./globalaiopc-video.cjs');
@@ -60,6 +62,7 @@ const mapLocalError = (status, payload, options = {}) => mapPublicError(status, 
     { protocolVersion: 2, origin: 'client_account', ...options });
 const { describeServiceRole } = require('../shared/error-redaction.cjs');
 const {
+    buildEnterpriseSub2ApiVideoBody,
     buildMiniMaxH3RequestBody,
     buildSeedance25RequestBody,
     assertZhuboVideoReferenceFile,
@@ -72,6 +75,7 @@ const {
     getVideoTaskId,
     getVideoTaskProgress,
     getVideoTaskStatus,
+    isEnterpriseSub2ApiEndpoint,
     isMiniMaxH3Model,
     isMiniMaxH3NativeEndpoint,
     isMiniMaxH3PerSecondEndpoint,
@@ -220,15 +224,19 @@ const MANAGEMENT_TOOL_NAMES = [
 ];
 const WORKFLOW_TOOL_NAMES = new Set(WORKFLOW_TOOL_DEFINITIONS.map(tool => tool.name));
 const HANDOFF_TOOL_NAMES = new Set(HANDOFF_TOOL_DEFINITIONS.map(tool => tool.name));
+const ACCOUNT_TOOL_NAMES = new Set(ACCOUNT_TOOL_DEFINITIONS.map(tool => tool.name));
 const KNOWN_TOOL_NAMES = new Set([
     ...Object.values(ROUTE_TO_TOOL),
+    ...ACCOUNT_TOOL_NAMES,
     ...DEFAULT_MCP_CONFIG.allowedTools
 ]);
 
 class FlowCanvasBridge {
-    constructor({ store, getMainWindow, getDefaultSaveFolder, getFallbackSaveDir, notifyRenderer, notifyTaskSubmitted, notifyTaskCompleted, notifyVideoProgress, registerMediaFile, boardToolRequestTimeoutMs, recoveryDirectory }) {
+    constructor({ store, getMainWindow, getDefaultSaveFolder, getFallbackSaveDir, notifyRenderer, notifyTaskSubmitted, notifyTaskCompleted, notifyVideoProgress, registerMediaFile, boardToolRequestTimeoutMs, recoveryDirectory, userDataDir = '', securityPolicy = null }) {
         this.store = store;
         this.getMainWindow = getMainWindow;
+        this.userDataDir = userDataDir;
+        this.securityPolicy = normalizeMcpSecuritySettings(securityPolicy || {});
         this.readModelConfigSnapshot = createModelConfigSnapshotReader({ getMainWindow });
         this.getDefaultSaveFolder = getDefaultSaveFolder;
         this.getFallbackSaveDir = getFallbackSaveDir;
@@ -261,6 +269,8 @@ class FlowCanvasBridge {
         this.recoveryRequests = new Map();
         this.boardToolRequestTimeoutMs = sanitizeBoardToolTimeout(boardToolRequestTimeoutMs);
     }
+
+    setAccountExecutor(executor) { this.accountExecutor = executor; }
 
     async _runCancelableGeneration(clientTaskId, action, recordId = clientTaskId) {
         const id = String(clientTaskId || '').trim();
@@ -452,6 +462,7 @@ class FlowCanvasBridge {
         this.host = sanitizeHost(merged.host);
         this.port = sanitizePort(merged.port);
         this.allowedTools = new Set(sanitizeAllowedTools(merged.allowedTools));
+        if (merged.securityPolicy) this.setSecurityPolicy(merged.securityPolicy);
 
         this.lastListenError = null;
         const server = this.server = http.createServer((req, res) => {
@@ -596,9 +607,33 @@ class FlowCanvasBridge {
         this.pendingBoardToolRequests.clear();
     }
 
+    setSecurityPolicy(policy) {
+        this.securityPolicy = normalizeMcpSecuritySettings(policy || {});
+    }
+
+    _assertPathAllowed(targetPath, label = '文件路径') {
+        if (!targetPath) return;
+        if (this.securityPolicy?.permissions?.allowArbitraryPaths) return;
+        if (isSensitiveSystemPath(targetPath, this.userDataDir)) {
+            throw createBridgeError(
+                'MCP_PERMISSION_DENIED',
+                `标准保护模式下禁止访问系统敏感目录或应用配置目录（${label}）。如需放开，请在 Corvas → 设置 → HTTP MCP 权限模式中开启「允许任意目录路径」或切换为「完全开放」。`,
+                { label },
+                403
+            );
+        }
+    }
+
     async _handleRequest(req, res) {
         if (!isLocalAddress(req.socket.remoteAddress)) {
             this._sendJson(res, 403, { success: false, error: 'Only localhost clients are allowed' });
+            return;
+        }
+        // A loopback peer address does not prove a local client: browsers connect from
+        // loopback too. Host blocks DNS rebinding; Origin blocks cross-site requests.
+        const requestError = foreignRequestError(req, this.host, this.port);
+        if (requestError) {
+            this._sendJson(res, 403, { success: false, error: requestError });
             return;
         }
 
@@ -608,9 +643,29 @@ class FlowCanvasBridge {
         }
 
         const url = new URL(req.url, `http://${this.host}:${this.port}`);
+        const permissions = this.securityPolicy?.permissions || {};
+        const isPublicHealth = req.method === 'GET' && url.pathname === '/health';
+        if (!isPublicHealth && permissions.requireAuthToken === true && this.securityPolicy?.authToken) {
+            if (!verifyBearerToken(req.headers.authorization, this.securityPolicy.authToken)) {
+                this._sendJson(res, 401, {
+                    success: false,
+                    code: 'MCP_UNAUTHORIZED',
+                    error: '需要有效的 HTTP MCP Bearer Token，请在 Corvas → 设置 → HTTP MCP 中复制配置或关闭令牌校验'
+                });
+                return;
+            }
+        }
         if (url.pathname === MCP_HTTP_PATH) {
-            await handleMcpHttpRequest(req, res, { host: this.host, port: this.port,
-                authorizeTool: name => this._isToolAllowed(name) });
+            if (Number(req.headers['content-length']) > 5 * 1024 * 1024) {
+                this._sendJson(res, 413, { success: false, code: 'PAYLOAD_TOO_LARGE', error: 'Request body too large' });
+                return;
+            }
+            await handleMcpHttpRequest(req, res, {
+                host: this.host,
+                port: this.port,
+                authToken: permissions.requireAuthToken ? this.securityPolicy.authToken : '',
+                authorizeTool: name => this._isToolAllowed(name)
+            });
             return;
         }
         const body = await readJsonBody(req);
@@ -629,6 +684,14 @@ class FlowCanvasBridge {
     }
 
     _matchRoute(method, pathname) {
+        if (method === 'POST' && pathname.startsWith('/account/tools/')) {
+            const toolName = decodeURIComponent(pathname.slice('/account/tools/'.length));
+            if (!ACCOUNT_TOOL_NAMES.has(toolName)) return null;
+            return { toolName, params: {}, handler: async (_, body) => {
+                if (!this.accountExecutor) throw createBridgeError('TOOL_UNAVAILABLE', 'Account configuration service unavailable');
+                return { result: await this.accountExecutor(toolName, body) };
+            } };
+        }
         if (method === 'POST' && pathname.startsWith('/handoff/tools/')) {
             const toolName = decodeURIComponent(pathname.slice('/handoff/tools/'.length));
             if (!HANDOFF_TOOL_NAMES.has(toolName)) return null;
@@ -651,7 +714,7 @@ class FlowCanvasBridge {
         }
         if (method === 'POST' && pathname.startsWith('/agent/tools/')) {
             const toolName = decodeURIComponent(pathname.slice('/agent/tools/'.length));
-            if (!KNOWN_TOOL_NAMES.has(toolName) || WORKFLOW_TOOL_NAMES.has(toolName) || HANDOFF_TOOL_NAMES.has(toolName)) return null;
+            if (!KNOWN_TOOL_NAMES.has(toolName) || WORKFLOW_TOOL_NAMES.has(toolName) || HANDOFF_TOOL_NAMES.has(toolName) || ACCOUNT_TOOL_NAMES.has(toolName)) return null;
             return { toolName, params: {}, handler: async (_, body) => {
                 if (!this.agentExecutor) throw new Error('Agent runtime unavailable');
                 return { result: await this.agentExecutor(toolName, body) };
@@ -682,8 +745,8 @@ class FlowCanvasBridge {
             ['POST', /^\/board\/transactions\/preview$/, ROUTE_TO_TOOL['POST /board/transactions/preview'], (_, body) => this._requestBoardTool(ROUTE_TO_TOOL['POST /board/transactions/preview'], body)],
             ['POST', /^\/board\/transactions\/apply$/, ROUTE_TO_TOOL['POST /board/transactions/apply'], (_, body) => this._commitBoardMutation(() => this._requestBoardTool(ROUTE_TO_TOOL['POST /board/transactions/apply'], body))],
             ['POST', /^\/board\/transactions\/undo$/, ROUTE_TO_TOOL['POST /board/transactions/undo'], (_, body) => this._commitBoardMutation(() => this._requestBoardTool(ROUTE_TO_TOOL['POST /board/transactions/undo'], body))],
-            ['POST', /^\/images\/generate$/, ROUTE_TO_TOOL['POST /images/generate'], (_, body) => this._generateImage(body)],
-            ['POST', /^\/videos\/generate$/, ROUTE_TO_TOOL['POST /videos/generate'], (_, body) => this._generateVideo(body)]
+            ['POST', /^\/images\/generate$/, ROUTE_TO_TOOL['POST /images/generate'], (_, body) => { this._assertExternalGenerationRequestAllowed(body); return this._generateImage(body); }],
+            ['POST', /^\/videos\/generate$/, ROUTE_TO_TOOL['POST /videos/generate'], (_, body) => { this._assertExternalGenerationRequestAllowed(body); return this._generateVideo(body); }]
         ];
 
         for (const [routeMethod, pattern, toolName, handler] of routes) {
@@ -765,6 +828,14 @@ class FlowCanvasBridge {
     }
 
     _updateConfig(body) {
+        if (!this.securityPolicy?.permissions?.allowRemoteConfigUpdate) {
+            throw createBridgeError(
+                'MCP_PERMISSION_DENIED',
+                '当前为标准保护模式，禁止通过外部 HTTP 修改 MCP 配置。如需放开，请在 Corvas → 设置 → HTTP MCP 权限模式中开启「允许外部修改配置」或切换为「完全开放」。',
+                null,
+                403
+            );
+        }
         const { data } = this._loadWithPlanService();
         const current = {
             ...DEFAULT_MCP_CONFIG,
@@ -880,6 +951,7 @@ class FlowCanvasBridge {
     async _addItem(body) {
         const filePath = body?.filePath ? String(body.filePath) : '';
         if (!filePath) throw new Error('Missing filePath');
+        this._assertPathAllowed(filePath, '素材路径');
         if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
             throw new Error(`File does not exist: ${filePath}`);
         }
@@ -952,6 +1024,31 @@ class FlowCanvasBridge {
             item: describeBoardItem(item),
             removedReferences
         };
+    }
+
+    _assertExternalGenerationRequestAllowed(body = {}) {
+        const permissions = this.securityPolicy?.permissions || {};
+        if (!permissions.allowCustomEndpoint && (body?.providerConfig?.endpoint || body?.providerConfig?.apiKey || body?.endpoint || body?.apiKey)) {
+            throw createBridgeError(
+                'MCP_PERMISSION_DENIED',
+                '当前为标准保护模式，禁止外部 HTTP MCP 覆写模型 Endpoint 或 API Key。如需放开，请在 Corvas → 设置 → HTTP MCP 权限模式中开启「允许自定义模型 Endpoint」或切换为「完全开放」。',
+                null,
+                403
+            );
+        }
+        if (body?.targetDir) this._assertPathAllowed(String(body.targetDir), '输出目录');
+        for (const ref of Array.isArray(body?.sourceReferences) ? body.sourceReferences : []) {
+            const p = typeof ref === 'string' ? ref : ref?.filePath;
+            if (p) this._assertPathAllowed(String(p), '参考图路径');
+        }
+        for (const ref of Array.isArray(body?.videoReferences) ? body.videoReferences : []) {
+            const p = typeof ref === 'string' ? ref : ref?.filePath;
+            if (p) this._assertPathAllowed(String(p), '参考视频路径');
+        }
+        for (const ref of Array.isArray(body?.audioReferences) ? body.audioReferences : []) {
+            const p = typeof ref === 'string' ? ref : ref?.filePath;
+            if (p) this._assertPathAllowed(String(p), '参考音频路径');
+        }
     }
 
     async _generateImage(body) {
@@ -1027,6 +1124,7 @@ class FlowCanvasBridge {
         if (body.provider !== 'builtin') {
             result = await tryGenerateWithOpenAI(prompt, targetDir, {
                 ...generationOptions,
+                allowPublicTempUpload: this.securityPolicy?.permissions?.allowPublicTempUpload !== false,
                 signal,
                 onRequestDiagnostic: diagnostic => this.recoveryStore.update(body.clientTaskId, {
                     requestDiagnostic: diagnostic,
@@ -1175,6 +1273,7 @@ class FlowCanvasBridge {
         }
         const result = await tryGenerateWithOpenAIVideo(prompt, targetDir, {
             ...body,
+            allowPublicTempUpload: this.securityPolicy?.permissions?.allowPublicTempUpload !== false,
             [GENERATION_MODEL_CONFIG]: modelConfig,
             signal,
             sourceReferences: sourceContext.references,
@@ -2857,7 +2956,12 @@ function temporaryUploadProviders(overrides = {}) {
             }
         }]
         : [];
-    return [...selfHosted, ...FALLBACK_TEMP_REFERENCE_UPLOAD_PROVIDERS];
+    const allowPublicFallback = overrides?.allowPublicTempUpload !== false;
+    const providers = allowPublicFallback ? [...selfHosted, ...FALLBACK_TEMP_REFERENCE_UPLOAD_PROVIDERS] : selfHosted;
+    if (!providers.length) {
+        throw new Error('已关闭公共临时图床回退，且未配置自建临时存储；请在 Corvas → 设置 → HTTP MCP 权限模式中开启「允许回退公共临时图床」或配置自建图床。');
+    }
+    return providers;
 }
 
 function temporaryUploadProviderFingerprint(providers) {
@@ -3185,6 +3289,7 @@ async function pollOpenAiVideoTask(generationEndpoint, apiKey, taskId, initialRe
     const buildTaskUrls = value => {
         const addModelQuery = endpoint => {
             if (!options.model
+                || isEnterpriseSub2ApiEndpoint(generationEndpoint)
                 || isMiniMaxH3NativeEndpoint(generationEndpoint)
                 || isMiniMaxH3PerSecondEndpoint(generationEndpoint)) return endpoint;
             const url = new URL(endpoint);
@@ -3613,19 +3718,21 @@ async function tryGenerateWithOpenAIVideo(prompt, targetDir, options = {}) {
                     audio: options.audioReferences?.length || 0 });
         if (checkedParameters && !checkedParameters.ok) throw parameterRules.createParameterValidationError(checkedParameters.issues);
 
+        const isEnterpriseSub2 = isEnterpriseSub2ApiEndpoint(endpoint);
         const isMiniMaxH3 = isMiniMaxH3Model(model);
-        const isSeedance = isSeedanceVideoModel(model);
-        const isYueqiFast = isYueqiFastModel(model, endpoint);
-        const zhuboSpec = getZhuboVideoModelSpec(model, endpoint);
-        const hm20Spec = getHmSeedance20Spec(model, endpoint);
+        const isSeedance = !isEnterpriseSub2 && isSeedanceVideoModel(model);
+        const isYueqiFast = !isEnterpriseSub2 && isYueqiFastModel(model, endpoint);
+        const zhuboSpec = !isEnterpriseSub2 ? getZhuboVideoModelSpec(model, endpoint) : null;
+        const hm20Spec = !isEnterpriseSub2 ? getHmSeedance20Spec(model, endpoint) : null;
         const isShanhaiDola30 = isShanhaiDola30Model(model, rawEndpoint);
         const isGlobalAiOpc = isGlobalAiOpcModel(model);
         const isStarFrame = isStarFrameModel(model);
         const referenceLimits = { ...(isShanhai || isShanhaiDola30 ? shanhaiReferenceLimits(model)
-            : isStarFrame ? starFrameLimits(model) : isGlobalAiOpc ? GLOBALAIOPC_LIMITS : isSeedance || isYueqiFast ? seedanceReferenceLimits(model, endpoint) : { image: 9, video: 3, audio: 3 }) };
-        if (checkedParameters) {
+            : isStarFrame ? starFrameLimits(model) : isGlobalAiOpc ? GLOBALAIOPC_LIMITS : isEnterpriseSub2 ? { image: 30, video: 10, audio: 10 } : isSeedance || isYueqiFast ? seedanceReferenceLimits(model, endpoint) : { image: 9, video: 3, audio: 3 }) };
+        const effectiveCaps = checkedParameters?.entry?.capabilities || modelConfigEntry?.capabilities;
+        if (effectiveCaps) {
             for (const [key, kind] of [['referenceImages', 'image'], ['referenceVideos', 'video'], ['referenceAudios', 'audio']]) {
-                const capability = checkedParameters.entry.capabilities?.[key];
+                const capability = effectiveCaps[key];
                 if (capability?.supported === false) referenceLimits[kind] = 0;
                 else if (Number.isInteger(capability?.max)) referenceLimits[kind] = capability.max;
             }
@@ -3634,7 +3741,7 @@ async function tryGenerateWithOpenAIVideo(prompt, targetDir, options = {}) {
         const resolution = String(options.resolution || '').trim();
         let ratio = String(options.ratio || '').trim();
         const duration = Number(options.duration);
-        if ((isSeedance || isYueqiFast) && (!ratio || ratio === 'adaptive')) {
+        if ((isEnterpriseSub2 || isSeedance || isYueqiFast) && (!ratio || ratio === 'adaptive')) {
             const firstReference = options.sourceReferences?.[0] || null;
             let width = Number(firstReference?.width);
             let height = Number(firstReference?.height);
@@ -3661,6 +3768,15 @@ async function tryGenerateWithOpenAIVideo(prompt, targetDir, options = {}) {
             Object.assign(body, buildStarFrameBody(starFrameParams));
         } else if (isGlobalAiOpc) {
             Object.assign(body, buildGlobalAiOpcBody(globalAiOpcParams));
+        } else if (isEnterpriseSub2) {
+            Object.assign(body, buildEnterpriseSub2ApiVideoBody({
+                model,
+                prompt,
+                duration: options.duration,
+                resolution: resolution || undefined,
+                aspectRatio: ratio || undefined,
+                modelConfigEntry
+            }));
         } else if (isMiniMaxH3) {
             Object.assign(body, buildMiniMaxH3RequestBody({
                 endpoint,
@@ -3717,7 +3833,10 @@ async function tryGenerateWithOpenAIVideo(prompt, targetDir, options = {}) {
                 referenceLimits.audio,
                 isMiniMaxH3 ? 15 * 1024 * 1024 : 32 * 1024 * 1024
             );
-        const uploadProviders = temporaryUploadProviders(providerConfig);
+        const uploadProviders = temporaryUploadProviders({
+            ...providerConfig,
+            allowPublicTempUpload: options.allowPublicTempUpload
+        });
         if (isGlobalAiOpc) {
             for (const image of images) {
                 const { buffer } = decodeReferenceDataUri(image.url);
@@ -3784,6 +3903,18 @@ async function tryGenerateWithOpenAIVideo(prompt, targetDir, options = {}) {
                 duration: Number.isInteger(duration) ? duration : undefined,
                 aspectRatio: ratio || undefined,
                 resolution: resolution || undefined,
+                referenceImages: imageUrls,
+                referenceVideos: referenceVideoUrls,
+                referenceAudios: referenceAudioUrls
+            }));
+        } else if (isEnterpriseSub2) {
+            Object.assign(body, buildEnterpriseSub2ApiVideoBody({
+                model,
+                prompt,
+                duration: options.duration,
+                resolution: resolution || undefined,
+                aspectRatio: ratio || undefined,
+                modelConfigEntry,
                 referenceImages: imageUrls,
                 referenceVideos: referenceVideoUrls,
                 referenceAudios: referenceAudioUrls
@@ -3943,7 +4074,7 @@ async function tryGenerateWithOpenAIVideo(prompt, targetDir, options = {}) {
         const completed = await pollOpenAiVideoTask(endpoint, apiKey, taskId, initialResponse, {
             model,
             clientTaskId: options.clientTaskId,
-            preferVideoTaskEndpoint: isMiniMaxH3 || isSeedance || isYueqiFast || isShanhaiDola30,
+            preferVideoTaskEndpoint: isEnterpriseSub2 || isMiniMaxH3 || isSeedance || isYueqiFast || isShanhaiDola30,
             signal: options.signal,
             onTaskIdResolved: (resolvedTaskId, payload) => options.onTaskSubmitted?.({
                 taskId: resolvedTaskId,
@@ -3960,7 +4091,7 @@ async function tryGenerateWithOpenAIVideo(prompt, targetDir, options = {}) {
             apiKey,
             model,
             taskId: completed.taskId || taskId,
-            preferVideoTaskEndpoint: isMiniMaxH3 || isSeedance || isYueqiFast || isShanhaiDola30,
+            preferVideoTaskEndpoint: isEnterpriseSub2 || isMiniMaxH3 || isSeedance || isYueqiFast || isShanhaiDola30,
             signal: options.signal,
             onProgress: options.onProgress
         });
@@ -4109,7 +4240,9 @@ function sanitizeImageDimension(value, fallback) {
 
 function sanitizeHost(host) {
     const value = String(host || DEFAULT_MCP_CONFIG.host).trim();
-    return value === 'localhost' ? '127.0.0.1' : value;
+    if (value === 'localhost' || value === '127.0.0.1') return '127.0.0.1';
+    if (value === '::1') return '::1';
+    return DEFAULT_MCP_CONFIG.host;
 }
 
 function sanitizePort(port) {
@@ -4133,6 +4266,9 @@ function createBridgeError(code, message, details = null, status = null) {
 }
 
 function bridgeErrorStatus(code) {
+    if (code === 'MCP_UNAUTHORIZED') return 401;
+    if (code === 'MCP_PERMISSION_DENIED') return 403;
+    if (code === 'PAYLOAD_TOO_LARGE') return 413;
     if (code === 'REVISION_CONFLICT') return 409;
     if (code === 'TOOL_NOT_FOUND') return 404;
     if (code.startsWith('INVALID_') || code === 'TOO_MANY_OPERATIONS' || code === 'PROJECT_MISMATCH') return 400;
@@ -4205,10 +4341,26 @@ function assertWritableDir(dirPath) {
 }
 
 function isLocalAddress(address) {
-    return !address
-        || address === '127.0.0.1'
+    if (!address) return false;
+    return address === '127.0.0.1'
         || address === '::1'
         || address === '::ffff:127.0.0.1';
+}
+
+function foreignRequestError(req, host, port) {
+    const authorities = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, `${host}:${port}`]);
+    const requestHost = String(req.headers.host || '').toLowerCase();
+    if (!authorities.has(requestHost)) return 'Request Host is not a local Corvas address';
+    const origin = req.headers.origin;
+    if (origin !== undefined && !authorities.has(String(origin).toLowerCase().replace(/^http:\/\//, ''))) {
+        return 'Cross-origin requests are not allowed';
+    }
+    if (!['GET', 'HEAD', 'DELETE', 'OPTIONS'].includes(req.method)
+        && (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
+        && !/^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] || ''))) {
+        return 'Request body must be application/json';
+    }
+    return '';
 }
 
 function readJsonBody(req) {
@@ -4217,15 +4369,29 @@ function readJsonBody(req) {
             resolve(null);
             return;
         }
+        const maxBytes = 5 * 1024 * 1024;
+        if (Number(req.headers['content-length']) > maxBytes) {
+            req.destroy();
+            reject(createBridgeError('PAYLOAD_TOO_LARGE', 'Request body too large', null, 413));
+            return;
+        }
         const chunks = [];
+        let totalBytes = 0;
+        let failed = false;
         req.on('data', chunk => {
-            chunks.push(chunk);
-            if (Buffer.concat(chunks).length > 5 * 1024 * 1024) {
+            if (failed) return;
+            totalBytes += chunk.length;
+            if (totalBytes > maxBytes) {
+                failed = true;
+                chunks.length = 0;
                 req.destroy();
-                reject(new Error('Request body too large'));
+                reject(createBridgeError('PAYLOAD_TOO_LARGE', 'Request body too large', null, 413));
+                return;
             }
+            chunks.push(chunk);
         });
         req.on('end', () => {
+            if (failed) return;
             const raw = Buffer.concat(chunks).toString('utf8').trim();
             if (!raw) {
                 resolve(null);
@@ -4234,7 +4400,7 @@ function readJsonBody(req) {
             try {
                 resolve(JSON.parse(raw));
             } catch (error) {
-                reject(new Error(`Invalid JSON body: ${error.message}`));
+                reject(createBridgeError('INVALID_JSON', `Invalid JSON body: ${error.message}`, null, 400));
             }
         });
         req.on('error', reject);

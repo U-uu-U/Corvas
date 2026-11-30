@@ -3,9 +3,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import contract from './error-report-contract.cjs';
 
-const { normalizeErrorSubmission, sanitizeErrorReport } = contract;
+const { normalizeErrorSubmission, sanitizeErrorReport, isErrorDiagnosticId } = contract;
 const REPORT_ID = /^er_[a-f0-9]{32}$/;
-const REQUEST_ID = /^(?:rh|fc)_[A-Za-z0-9_-]{8,80}$/;
 const STATES = new Set(['new', 'investigating', 'resolved']);
 const DEFAULT_LIMITS = Object.freeze({ retentionMs: 30 * 86400000, maxReports: 10000,
     maxBytes: 512 * 1024 * 1024, maxReportBytes: 8 * 1024 * 1024,
@@ -29,23 +28,35 @@ function summary(report) {
 function relatedRequests(submission) {
     const candidates = [];
     const seen = new Map();
-    const site = ['art', 'cart'].includes(submission.site) ? submission.site : 'unknown';
+    const site = ['art', 'ai', 'cart'].includes(submission.site) ? submission.site : 'unknown';
+    const enqueue = candidate => {
+        if (isErrorDiagnosticId(candidate.requestId, candidate.site) && !candidates.includes(candidate) && candidates.length < 6) candidates.push(candidate);
+    };
     const add = (value, inheritedSite = site) => {
         if (typeof value === 'string') value = { requestId: value };
         if (!value || typeof value !== 'object' || typeof value.requestId !== 'string'
             || !/^[A-Za-z0-9_.:-]{1,160}$/.test(value.requestId)) return;
-        const candidateSite = ['art', 'cart'].includes(value.site) ? value.site : inheritedSite;
+        const candidateSite = ['art', 'ai', 'cart'].includes(value.site) ? value.site : inheritedSite;
         const previous = seen.get(value.requestId);
         if (previous) {
             if (previous.site === 'unknown' && candidateSite !== 'unknown') previous.site = candidateSite;
+            enqueue(previous);
             return;
         }
         const candidate = { site: candidateSite, requestId: value.requestId };
         seen.set(value.requestId, candidate);
-        if (REQUEST_ID.test(value.requestId) && candidates.length < 6) candidates.push(candidate);
+        enqueue(candidate);
+    };
+    const addTask = (value, inheritedSite = site) => {
+        const taskSite = ['art', 'ai', 'cart'].includes(value?.site) ? value.site : inheritedSite;
+        if (taskSite === 'ai' && typeof value?.taskId === 'string' && /^task[_-]/.test(value.taskId)) {
+            add({ site: taskSite, requestId: value.taskId });
+        }
     };
     add(submission.requestId);
     add(submission.context);
+    add({ requestId: submission.context?.serverRequestId, site: submission.context?.site });
+    addTask(submission.context);
     for (const value of Array.isArray(submission.context?.relatedRequests) ? submission.context.relatedRequests : []) add(value);
     for (const value of Array.isArray(submission.context?.requestIds) ? submission.context.requestIds : []) add(value);
     const context = submission.context || {};
@@ -61,12 +72,14 @@ function relatedRequests(submission) {
     for (let pass = 0; pass < 3; pass++) {
         for (const item of items) {
             if (!related(item)) continue;
-            const knownSite = [item.requestId, item.serverRequestId].map(id => seen.get(id)?.site).find(value => ['art', 'cart'].includes(value));
-            const itemSite = ['art', 'cart'].includes(item.site) ? item.site : knownSite || site;
+            const knownSite = [item.requestId, item.serverRequestId].map(id => seen.get(id)?.site).find(value => ['art', 'ai', 'cart'].includes(value));
+            const itemSite = ['art', 'ai', 'cart'].includes(item.site) ? item.site : knownSite || site;
             add({ requestId: item.serverRequestId, site: itemSite });
             add(item, itemSite);
             add(item.error, itemSite);
             add(item.requestDiagnostic, itemSite);
+            addTask(item, itemSite);
+            addTask(item.error, itemSite);
             for (const value of Array.isArray(item.requestIds) ? item.requestIds : []) add(value, itemSite);
         }
     }
@@ -117,7 +130,7 @@ export function createCustomerErrorReports({ dataDir, requestDiagnostics, limits
         const cutoff = now() - limits.retentionMs;
         for (const [id, entry] of index) {
             if (Date.parse(entry.receivedAt) > cutoff) continue;
-            fs.unlinkSync(filename(id));
+            try { fs.unlinkSync(filename(id)); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
             totalBytes -= entry.size;
             submissions.delete(entry.submissionId);
             index.delete(id);
@@ -129,13 +142,17 @@ export function createCustomerErrorReports({ dataDir, requestDiagnostics, limits
     for (const name of fs.readdirSync(directory)) {
         if (!/^er_[a-f0-9]{32}\.json$/.test(name)) continue;
         const location = path.join(directory, name);
-        const size = fs.statSync(location).size;
-        if (size > limits.maxReportBytes) throw new Error('Customer error report exceeds configured storage limit');
-        const report = JSON.parse(fs.readFileSync(location, 'utf8'));
-        if (name !== `${report.reportId}.json` || !report.submission?.submissionId) throw new Error('Invalid customer error report file');
-        index.set(report.reportId, { size, submissionId: report.submission.submissionId, ...summary(report) });
-        submissions.set(report.submission.submissionId, report.reportId);
-        totalBytes += size;
+        try {
+            const size = fs.statSync(location).size;
+            if (size > limits.maxReportBytes) throw new Error('Customer error report exceeds configured storage limit');
+            const report = JSON.parse(fs.readFileSync(location, 'utf8'));
+            if (name !== `${report.reportId}.json` || !report.submission?.submissionId) throw new Error('Invalid customer error report file');
+            index.set(report.reportId, { size, submissionId: report.submission.submissionId, ...summary(report) });
+            submissions.set(report.submission.submissionId, report.reportId);
+            totalBytes += size;
+        } catch (error) {
+            console.warn(`[configserver] 跳过损坏的客户错误报告 ${name}：${error.message}`);
+        }
     }
     prune();
     const timer = setInterval(() => { try { prune(); } catch { /* A later write or explicit read will report storage failures. */ } }, Math.min(limits.retentionMs, 3600000));

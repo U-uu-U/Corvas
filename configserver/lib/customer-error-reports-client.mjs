@@ -1,11 +1,12 @@
 /* global document */
 const root = document.getElementById('customerErrorReports');
 if (root) {
+    const BASE = document.documentElement?.dataset?.configBase || '';
     const element = id => document.getElementById(id);
     const filter = element('customerReportFilters');
     const edit = element('customerReportEdit');
     const statusNames = { new: '待处理', investigating: '处理中', resolved: '已解决' };
-    const siteNames = { art: '老站', cart: '新站', unknown: '站点未知' };
+    const siteNames = { art: '老站', ai: 'New API', cart: '企业站（历史）', unknown: '站点未知' };
     const evidenceNames = { pending: '等待补查', complete: '已关联服务端记录', partial: '部分记录已关联',
         unavailable: '暂未取得服务端记录', no_request_id: '无可关联的排查编号' };
     let offset = 0;
@@ -22,7 +23,7 @@ if (root) {
             headers['content-type'] = 'application/json';
             headers['x-csrf-token'] = document.querySelector('#configForm [name=csrf]').value;
         }
-        const response = await fetch(url, { method: body ? 'POST' : 'GET', headers,
+        const response = await fetch(`${BASE}${url}`, { method: body ? 'POST' : 'GET', headers,
             credentials: 'same-origin', cache: 'no-store', ...(body ? { body: JSON.stringify(body) } : {}) });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || '操作未完成');
@@ -40,7 +41,7 @@ if (root) {
         selected = report.reportId;
         element('customerReportDetail').hidden = false;
         element('customerReportTitle').textContent = report.reportId;
-        element('customerReportDownload').href = `/admin/error-reports/${report.reportId}?download=1`;
+        element('customerReportDownload').href = `${BASE}/admin/error-reports/${report.reportId}?download=1`;
         element('customerReportDownload').download = `${report.reportId}.json`;
         const submission = report.submission;
         const summary = element('customerReportSummary');

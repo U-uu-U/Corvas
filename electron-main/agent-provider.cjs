@@ -425,12 +425,13 @@ async function callAgentProvider({ provider, messages, tools = [], signal, onDel
         }, timeoutMs);
         validateHistory(messages);
         const names = toolNames(tools, messages);
-        const anthropic = type === 'anthropic';
+        const anthropic = type === 'anthropic' || provider.protocol === 'anthropic-messages';
         endpoint = endpointFor(provider, anthropic);
         const body = requestBody(provider, messages, tools, names, anthropic, maxTokens);
         const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' };
         if (anthropic) {
-            headers['x-api-key'] = key;
+            if (provider.authMode === 'bearer') headers.Authorization = `Bearer ${key}`;
+            else headers['x-api-key'] = key;
             headers['anthropic-version'] = '2023-06-01';
         } else headers.Authorization = `Bearer ${key}`;
         const fetcher = fetchImpl || globalThis.fetch;

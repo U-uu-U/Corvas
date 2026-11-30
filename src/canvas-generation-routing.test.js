@@ -435,6 +435,14 @@ function deferred() {
     return { promise, resolve };
 }
 
+test('loading a generated media card repairs a stale placeholder ratio and retains uniform user scaling', () => {
+    const manager = Object.create(CanvasManager.prototype);
+    const data = { width: 211, height: 264, generation: { nodeType: 'image', replacedGenerator: true } };
+    assert.deepEqual(manager._resolveMediaDisplaySize(data, 3840, 2160), { width: 264, height: 148.5 });
+    assert.deepEqual(manager._resolveMediaDisplaySize({ ...data, width: 960, height: 540 }, 3840, 2160), { width: 960, height: 540 });
+    assert.deepEqual(manager._resolveMediaDisplaySize({ width: 211, height: 264 }, 3840, 2160), { width: 211, height: 264 });
+});
+
 for (const failure of ['create-card', 'convert-edges', null]) {
     test(`image replacement retains its generator until landing succeeds: ${failure || 'success'}`, async t => {
         const source = { id: 'image', kind: 'op', nodeType: 'image', config: { prompt: 'retained prompt' },
@@ -460,7 +468,8 @@ for (const failure of ['create-card', 'convert-edges', null]) {
             _disposeGeneratorPreviewMedia: t.mock.fn(), _scheduleCullCheck: t.mock.fn(),
             selectItem: t.mock.fn(), _scheduleSelectionToolbarSync: t.mock.fn(), emit: t.mock.fn()
         });
-        const pending = manager._convertImageGeneratorToMedia(source, { image: '/result.png' }, '/result.png');
+        const pending = manager._convertImageGeneratorToMedia(source, { image: '/result.png',
+            _resultItem: { pixelWidth: 3840, pixelHeight: 2160 } }, '/result.png');
         if (failure) {
             await assert.rejects(pending, candidate => candidate === error);
             assert.deepEqual(source, original);
@@ -472,6 +481,8 @@ for (const failure of ['create-card', 'convert-edges', null]) {
             assert.strictEqual(await pending, source);
             assert.equal(source.kind, 'media');
             assert.equal(source.filePath, '/result.png');
+            assert.equal(source.width, 400);
+            assert.equal(source.height, 225);
             assert.strictEqual(manager.items.get(source.id).group, newGroup);
             assert.equal(oldGroup.destroy.mock.callCount(), 1);
             assert.equal(newGroup.destroy.mock.callCount(), 0);

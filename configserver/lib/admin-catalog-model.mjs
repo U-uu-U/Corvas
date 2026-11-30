@@ -9,7 +9,7 @@ export const catalogGroupKey = entry => entry.presentation?.routeGroup
 
 export function catalogModelPrices(entry, snapshot) {
     const units = { request: '次', second: '秒', image: '张', million_tokens: '百万 Token' };
-    return [['art.ravenhash.org', '老站'], ['cart.ravenhash.org', '新站']].map(([host, label]) => {
+    return [['art.ravenhash.org', '老站'], ['ai.ravenhash.org', 'New API']].map(([host, label]) => {
         const site = snapshot?.sites?.find(site => site.host === host);
         const checkedAt = site?.checkedAt || snapshot?.checkedAt;
         const title = checkedAt ? `中转站计费核对：${checkedAt}` : '';
@@ -49,7 +49,7 @@ export function catalogModelCost(entry, snapshot) {
     if (entry.catalog) {
         let supplierHost;
         try { supplierHost = new URL(record.sourceUrl).hostname; } catch { return line('待核对'); }
-        const allowed = new Set(['art.ravenhash.org', 'cart.ravenhash.org', supplierHost]);
+        const allowed = new Set(['art.ravenhash.org', 'ai.ravenhash.org', supplierHost]);
         if (!entry.catalog.hosts?.length || entry.catalog.hosts.some(host => !allowed.has(host))) return line('待核对上游绑定');
     }
     const title = `${record.supplier}\n核对：${snapshot.checkedAt}\n${record.sourceUrl}`;
@@ -138,11 +138,101 @@ export function applyCatalogFields(entry, values) {
     return next;
 }
 
-export function catalogGroups(config, { kind = '', query = '', includeHidden = true, includeDisabled = false, includeLegacy = true, includeEmpty = false, includeUnassigned = false } = {}) {
+const PERSONAL_HOSTS = new Set(['ai.ravenhash.org']);
+const ENTERPRISE_HOSTS = new Set(['dist.ravenhash.org', 'vids.ravenhash.org', 'cart.ravenhash.org']);
+const LEGACY_HOSTS = new Set(['art.ravenhash.org']);
+
+export function classifyModelSite(entry, config = null, siteRoles = null) {
+    const hosts = Array.isArray(entry?.catalog?.hosts) ? [...new Set(entry.catalog.hosts.filter(Boolean))] : [];
+    if (!hosts.length) return { scope: 'unassigned', label: '未绑定', tone: 'muted', hosts: [] };
+    const enterpriseSet = new Set(ENTERPRISE_HOSTS);
+    for (const site of Array.isArray(config?.sites) ? config.sites : []) {
+        const host = typeof site?.host === 'string' ? site.host.trim().toLowerCase() : '';
+        if (host && !PERSONAL_HOSTS.has(host) && !LEGACY_HOSTS.has(host)) enterpriseSet.add(host);
+    }
+    let hasPersonal = false;
+    let hasEnterprise = false;
+    let hasLegacy = false;
+    let hasOther = false;
+    for (const raw of hosts) {
+        const host = String(raw).trim().toLowerCase();
+        const roleOverride = siteRoles && typeof siteRoles === 'object' ? siteRoles[host] : null;
+        if (roleOverride === 'personal') hasPersonal = true;
+        else if (roleOverride === 'enterprise') hasEnterprise = true;
+        else if (roleOverride === 'third-party') hasOther = true;
+        else if (PERSONAL_HOSTS.has(host)) hasPersonal = true;
+        else if (enterpriseSet.has(host)) hasEnterprise = true;
+        else if (LEGACY_HOSTS.has(host)) hasLegacy = true;
+        else hasOther = true;
+    }
+    if (hasPersonal && hasEnterprise) return { scope: 'shared', label: '个人 + 企业', tone: 'shared', hosts };
+    if (hasEnterprise) return { scope: 'enterprise', label: '企业站', tone: 'enterprise', hosts };
+    if (hasPersonal) return { scope: 'personal', label: '个人站', tone: 'personal', hosts };
+    if (hasLegacy && !hasOther) return { scope: 'legacy', label: '老站', tone: 'legacy', hosts };
+    return { scope: 'third-party', label: '上游供应站', tone: 'neutral', hosts };
+}
+
+export function matchesSiteScope(entry, config, siteScope = 'all', siteRoles = null) {
+    const scope = String(siteScope || 'all').trim();
+    if (!scope || scope === 'all') return true;
+    if (scope.startsWith('host:')) {
+        const host = scope.slice(5).trim().toLowerCase();
+        return Array.isArray(entry?.catalog?.hosts) && entry.catalog.hosts.some(h => String(h).trim().toLowerCase() === host);
+    }
+    const role = classifyModelSite(entry, config, siteRoles);
+    if (scope === 'personal') return role.scope === 'personal' || role.scope === 'shared';
+    if (scope === 'enterprise') return role.scope === 'enterprise' || role.scope === 'shared';
+    return true;
+}
+
+const ROLE_LABELS = { personal: '个人站', enterprise: '企业站', 'third-party': '上游供应站' };
+
+export function catalogSiteOptions(config, siteRoles = null) {
+    const models = Array.isArray(config?.models) ? config.models : [];
+    const hostMap = new Map();
+    let personal = 0;
+    let enterprise = 0;
+    const hostRoleLabel = key => {
+        const override = siteRoles && typeof siteRoles === 'object' ? siteRoles[key] : null;
+        if (override && ROLE_LABELS[override]) return ROLE_LABELS[override];
+        if (PERSONAL_HOSTS.has(key)) return '个人站';
+        if (ENTERPRISE_HOSTS.has(key) || (config?.sites || []).some(s => s?.host?.toLowerCase() === key)) return '企业站';
+        if (LEGACY_HOSTS.has(key)) return '老站';
+        return '上游供应站';
+    };
+    for (const entry of models) {
+        const role = classifyModelSite(entry, config, siteRoles);
+        if (role.scope === 'personal' || role.scope === 'shared') personal++;
+        if (role.scope === 'enterprise' || role.scope === 'shared') enterprise++;
+        for (const host of role.hosts) {
+            const key = host.toLowerCase();
+            if (!hostMap.has(key)) {
+                hostMap.set(key, { host: key, label: `${key}（${hostRoleLabel(key)}）`, count: 0 });
+            }
+            hostMap.get(key).count++;
+        }
+    }
+    for (const site of Array.isArray(config?.sites) ? config.sites : []) {
+        const key = typeof site?.host === 'string' ? site.host.trim().toLowerCase() : '';
+        if (key && !hostMap.has(key)) {
+            hostMap.set(key, { host: key, label: `${site.name || key} · ${key}（${hostRoleLabel(key)}）`, count: 0 });
+        }
+    }
+    return {
+        all: models.length,
+        personal,
+        enterprise,
+        hosts: [...hostMap.values()].sort((a, b) => b.count - a.count || a.host.localeCompare(b.host))
+    };
+}
+
+export function catalogGroups(config, { kind = '', query = '', includeHidden = true, includeDisabled = false, includeLegacy = true, includeEmpty = false, includeUnassigned = false, siteScope = 'all', siteRoles = null } = {}) {
     const groups = new Map();
+    const scoped = String(siteScope || 'all').trim();
     config.models.forEach((entry, index) => {
         if (kind && kind !== entry.kind) return;
         if (!includeLegacy && !entry.catalog) return;
+        if (!matchesSiteScope(entry, config, scoped, siteRoles)) return;
         const key = catalogGroupKey(entry);
         if (!groups.has(key)) groups.set(key, { key, id: entry.presentation?.routeGroup || '', kind: entry.kind,
             label: entry.presentation?.routeGroupLabel || entry.presentation?.routeGroup || name(entry),
@@ -151,10 +241,12 @@ export function catalogGroups(config, { kind = '', query = '', includeHidden = t
         group.entries.push({ entry, index });
     });
     // Empty groups are editor metadata; canvas clients still read each model's presentation.
-    for (const group of config.catalogGroups || []) {
-        if (!group.id || !['image', 'video', 'text'].includes(group.kind) || (kind && kind !== group.kind)) continue;
-        const key = `${group.kind}:${group.id}`;
-        if (!groups.has(key)) groups.set(key, { ...group, key, index: config.models.length + groups.size, entries: [] });
+    if (!scoped || scoped === 'all') {
+        for (const group of config.catalogGroups || []) {
+            if (!group.id || !['image', 'video', 'text'].includes(group.kind) || (kind && kind !== group.kind)) continue;
+            const key = `${group.kind}:${group.id}`;
+            if (!groups.has(key)) groups.set(key, { ...group, key, index: config.models.length + groups.size, entries: [] });
+        }
     }
     const normalized = String(query).trim().toLowerCase();
     return [...groups.values()].map(group => {

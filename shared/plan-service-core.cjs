@@ -17,12 +17,15 @@ const DEFAULT_PLAN_STATUSES = ['未开始', '进行中', '待确认', '已完成
 const { AGENT_TOOL_DEFINITIONS, AGENT_RUN_TOOLS } = require('./agent-tools.cjs');
 const { WORKFLOW_TOOL_DEFINITIONS } = require('./workflow-tools.cjs');
 const { HANDOFF_TOOL_DEFINITIONS } = require('./handoff-tools.cjs');
+const { ACCOUNT_TOOL_DEFINITIONS, ACCOUNT_TOOLS_VERSION } = require('./account-tools.cjs');
 const MCP_BOARD_TOOLS_VERSION = 3;
 const MCP_WORKFLOW_TOOLS_VERSION = 3;
 const MCP_HANDOFF_TOOLS_VERSION = 1;
+const MCP_ACCOUNT_TOOLS_VERSION = ACCOUNT_TOOLS_VERSION;
 const MODEL_CONFIG_MCP_TOOLS = ['flow_canvas.model_config.get', 'flow_canvas.model_config.refresh'];
 const WORKFLOW_MCP_TOOLS = WORKFLOW_TOOL_DEFINITIONS.map(tool => tool.name);
 const HANDOFF_MCP_TOOLS = HANDOFF_TOOL_DEFINITIONS.map(tool => tool.name);
+const ACCOUNT_MCP_TOOLS = ACCOUNT_TOOL_DEFINITIONS.map(tool => tool.name);
 const BOARD_TRANSACTION_MCP_TOOLS = [
     'flow_canvas.board.get_snapshot',
     'flow_canvas.board.transaction.preview',
@@ -40,11 +43,13 @@ const DEFAULT_MCP_CONFIG = {
     workflowToolsVersion: MCP_WORKFLOW_TOOLS_VERSION,
     handoffToolsVersion: MCP_HANDOFF_TOOLS_VERSION,
     modelConfigToolsVersion: 1,
+    accountToolsVersion: MCP_ACCOUNT_TOOLS_VERSION,
     allowedTools: [
         'flow_canvas.health',
         'flow_canvas.config.get',
         'flow_canvas.config.update',
         ...MODEL_CONFIG_MCP_TOOLS,
+        ...ACCOUNT_MCP_TOOLS,
         'flow_canvas.context.get_active_group',
         'flow_canvas.plan.list',
         'flow_canvas.plan.get',
@@ -78,6 +83,9 @@ function normalizeMcpConfig(config = {}) {
         || currentBoardToolsVersion < MCP_BOARD_TOOLS_VERSION;
     const currentWorkflowToolsVersion = Number(source.workflowToolsVersion);
     const currentHandoffToolsVersion = Number(source.handoffToolsVersion);
+    const currentAccountToolsVersion = Number(source.accountToolsVersion);
+    const shouldMigrateAccountTools = !Number.isInteger(currentAccountToolsVersion)
+        || currentAccountToolsVersion < MCP_ACCOUNT_TOOLS_VERSION;
     const shouldMigrateHandoffTools = !Number.isInteger(currentHandoffToolsVersion)
         || currentHandoffToolsVersion < MCP_HANDOFF_TOOLS_VERSION;
     const workflowToolAdditions = !Number.isInteger(currentWorkflowToolsVersion) || currentWorkflowToolsVersion < 1
@@ -92,11 +100,13 @@ function normalizeMcpConfig(config = {}) {
         workflowToolsVersion: MCP_WORKFLOW_TOOLS_VERSION,
         handoffToolsVersion: MCP_HANDOFF_TOOLS_VERSION,
         modelConfigToolsVersion: 1,
+        accountToolsVersion: MCP_ACCOUNT_TOOLS_VERSION,
         allowedTools: [...new Set([
             ...configuredTools.filter(tool => tool !== 'flow_canvas.rhino.cleanup'),
             ...(shouldMigrateBoardTools ? BOARD_TRANSACTION_MCP_TOOLS : []),
             ...workflowToolAdditions,
             ...(shouldMigrateHandoffTools ? HANDOFF_MCP_TOOLS : []),
+            ...(shouldMigrateAccountTools ? ACCOUNT_MCP_TOOLS : []),
             ...(Number(source.modelConfigToolsVersion) >= 1 ? [] : MODEL_CONFIG_MCP_TOOLS)
         ])]
     };
@@ -448,9 +458,11 @@ module.exports = {
     MCP_BOARD_TOOLS_VERSION,
     MCP_WORKFLOW_TOOLS_VERSION,
     MCP_HANDOFF_TOOLS_VERSION,
+    MCP_ACCOUNT_TOOLS_VERSION,
     BOARD_TRANSACTION_MCP_TOOLS,
     WORKFLOW_MCP_TOOLS,
     HANDOFF_MCP_TOOLS,
+    ACCOUNT_MCP_TOOLS,
     DEFAULT_MCP_CONFIG,
     normalizeMcpConfig,
     PlanService

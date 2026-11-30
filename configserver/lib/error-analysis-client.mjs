@@ -1,10 +1,11 @@
 /* global document, window */
 const form = document.getElementById('errorAnalysisSettings');
 if (form) {
+    const BASE = document.documentElement?.dataset?.configBase || '';
     const status = document.getElementById('errorAnalysisStatus');
     const states = { pending: '待分析', running: '分析中', ready: '已验证', review: '待人工查看', failed: 'API 调用失败', no_evidence: '缺少有效错误信息' };
     async function request(body) {
-        const response = await fetch('/admin/error-analysis', { method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
+        const response = await fetch(`${BASE}/admin/error-analysis`, { method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
             headers: body ? { 'content-type': 'application/json', 'x-csrf-token': document.querySelector('input[name="csrf"]')?.value || '' } : {},
             ...(body ? { body: JSON.stringify(body) } : {}) });
         const data = await response.json();

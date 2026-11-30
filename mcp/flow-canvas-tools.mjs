@@ -7,6 +7,7 @@ import { BOARD_TOOL_DEFINITIONS } from '../shared/board-tool-registry.mjs';
 import agentTools from '../shared/agent-tools.cjs';
 import workflowTools from '../shared/workflow-tools.cjs';
 import handoffTools from '../shared/handoff-tools.cjs';
+import accountTools from '../shared/account-tools.cjs';
 
 export const DEFAULT_BRIDGE_URL = (process.env.FLOW_CANVAS_BRIDGE_URL
     || `http://127.0.0.1:${process.env.FLOW_CANVAS_MCP_PORT || '18765'}`).replace(/\/+$/, '');
@@ -22,6 +23,7 @@ const externalAgentTools = [
 
 export const tools = [
     ...externalAgentTools,
+    ...accountTools.ACCOUNT_TOOL_DEFINITIONS,
     ...workflowTools.WORKFLOW_TOOL_DEFINITIONS,
     ...handoffTools.HANDOFF_TOOL_DEFINITIONS,
     {
@@ -342,10 +344,12 @@ export const tools = [
     ...boardTools
 ];
 
-export function createCorvasMcp({ baseUrl = DEFAULT_BRIDGE_URL, authorizeTool } = {}) {
+export function createCorvasMcp({ baseUrl = DEFAULT_BRIDGE_URL, authToken = process.env.FLOW_CANVAS_MCP_TOKEN || '', authorizeTool } = {}) {
     const base = String(baseUrl || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
-    const api = (method, pathname, body) => bridgeApi(base, method, pathname, body);
+    const api = (method, pathname, body) => bridgeApi(base, method, pathname, body, authToken);
     const toolHandlers = {
+        ...Object.fromEntries(accountTools.ACCOUNT_TOOL_DEFINITIONS.map(tool => [tool.name,
+            async (body = {}) => (await api('POST', `/account/tools/${encodeURIComponent(tool.name)}`, body)).result])),
         ...Object.fromEntries(externalAgentTools.map(tool => [tool.name,
                 async (body = {}) => (await api('POST', `/agent/tools/${encodeURIComponent(tool.name)}`, body)).result])),
         ...Object.fromEntries(workflowTools.WORKFLOW_TOOL_DEFINITIONS.map(tool => [tool.name,
@@ -406,10 +410,13 @@ export function createCorvasMcp({ baseUrl = DEFAULT_BRIDGE_URL, authorizeTool } 
     return { tools, callTool };
 }
 
-export async function bridgeApi(baseUrl, method, pathname, body) {
+export async function bridgeApi(baseUrl, method, pathname, body, authToken = '') {
+    const headers = {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const res = await fetch(`${baseUrl}${pathname}`, {
         method,
-        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+        headers,
         body: body === undefined ? undefined : JSON.stringify(body)
     });
     const text = await res.text();

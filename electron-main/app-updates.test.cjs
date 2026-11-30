@@ -28,8 +28,9 @@ test('version selection ignores drafts, downgrades, incomplete releases and beta
     assert.equal(selectRelease([release(undefined, { assets: [] })], '1.6.0-beta.13', 'win32'), null);
 });
 test('NSIS downloads only on command, preserves pending task checks and installs only after download', async () => {
+    assert.deepEqual(UPDATE_ORIGINS, ['https://vids.ravenhash.org']);
     const native = new EventEmitter(); let downloaded = 0, installed = 0, busy = true;
-    native.setFeedURL = feed => assert.equal(feed.url, 'https://cart.ravenhash.org/corvas/releases/1.6.0-beta.14/');
+    native.setFeedURL = feed => assert.equal(feed.url, `${UPDATE_ORIGINS[0]}/corvas/releases/1.6.0-beta.14/`);
     native.checkForUpdates = async () => ({ updateInfo: nativeInfo(), cancellationToken: { cancel() {} } });
     native.downloadUpdate = async () => { downloaded++; native.emit('download-progress', { percent: 100 }); };
     native.quitAndInstall = () => installed++;
@@ -95,14 +96,15 @@ test('canceling a native download returns to available without offering installa
 });
 
 test('discovery falls back between owned sites without contacting GitHub or forwarding credentials', async () => {
+    const testOrigins = ['https://vids.ravenhash.org', 'https://mirror.vids.ravenhash.org'];
     const requests = [], diagnostics = [];
-    const updates = createAppUpdates({ currentVersion: '1.6.0-beta.13', platform: 'win32', packaged: false,
+    const updates = createAppUpdates({ currentVersion: '1.6.0-beta.13', platform: 'win32', packaged: false, origins: testOrigins,
         onDiagnostic: value => diagnostics.push(value), fetchImpl: async (url, options) => {
             requests.push(url); assert.equal(options.credentials, 'omit'); assert.equal(options.headers.Authorization, undefined);
-            return url.startsWith(UPDATE_ORIGINS[0]) ? new Response('', { status: 429 }) : catalog();
+            return url.startsWith(testOrigins[0]) ? new Response('', { status: 429 }) : catalog();
         } });
     assert.equal((await updates.check()).phase, 'available');
-    assert.deepEqual(requests, UPDATE_ORIGINS.map(origin => origin + '/corvas/api/updates'));
+    assert.deepEqual(requests, testOrigins.map(origin => origin + '/corvas/api/updates'));
     assert.equal(diagnostics[0].code, 'UPDATE_RATE_LIMITED');
     assert.ok(!JSON.stringify(diagnostics).includes('https://'));
 });
@@ -122,14 +124,15 @@ test('native metadata cannot redirect installers or replace declared integrity; 
 });
 
 test('native transient download failure retries only the same verified release on the other owned site', async () => {
+    const testOrigins = ['https://vids.ravenhash.org', 'https://mirror.vids.ravenhash.org'];
     const native = new EventEmitter(); const feeds = []; let attempts = 0;
     native.setFeedURL = feed => feeds.push(feed.url);
     native.checkForUpdates = async () => ({ updateInfo: nativeInfo() });
     native.downloadUpdate = async () => { if (++attempts === 1) throw Object.assign(new Error('server failure'), { statusCode: 503 }); };
-    const updates = createAppUpdates({ currentVersion: '1.6.0-beta.13', platform: 'win32', packaged: true,
+    const updates = createAppUpdates({ currentVersion: '1.6.0-beta.13', platform: 'win32', packaged: true, origins: testOrigins,
         fetchImpl: async () => catalog(), updaterFactory: () => native });
     await updates.check(); assert.equal((await updates.download()).phase, 'downloaded');
-    assert.deepEqual(feeds, UPDATE_ORIGINS.map(origin => origin + '/corvas/releases/1.6.0-beta.14/'));
+    assert.deepEqual(feeds, testOrigins.map(origin => origin + '/corvas/releases/1.6.0-beta.14/'));
 });
 
 test('rate limits, network failures, storage failures and checksum failures have distinct safe messages', () => {

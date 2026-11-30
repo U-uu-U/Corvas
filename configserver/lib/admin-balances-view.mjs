@@ -1,5 +1,5 @@
 export const BALANCE_STYLE = `
-.balance-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:10px; }
+.balance-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:12px; }
 .balance-toolbar h2 { margin:0; flex:1; }
 .balance-toolbar button { width:34px; height:34px; padding:7px; display:grid; place-items:center; }
 .balance-toolbar svg { width:18px; height:18px; fill:currentColor; }
@@ -7,16 +7,16 @@ export const BALANCE_STYLE = `
 .balance-table td:first-child { min-width:155px; }
 .balance-table small { display:block; color:#969ca7; font-size:11px; white-space:normal; max-width:240px; }
 .balance-table .balance-amount { font-variant-numeric:tabular-nums; }
-.balance-table tr[data-low=true] { background:#38272b; }
-.balance-table tr[data-low=true] .balance-amount { color:#efb4b4; }
-.balance-table input[type=number] { min-width:0; width:92px; border:1px solid #45484d; border-radius:4px; padding:5px; font:inherit; }
-.balance-message { font-size:12px; color:#b3b8c2; margin:8px 0; }
+.balance-table tr[data-low=true] { background:rgba(239, 68, 68, 0.12); }
+.balance-table tr[data-low=true] .balance-amount { color:#fca5a5; }
+.balance-table input[type=number] { min-width:0; width:92px; padding:5px 7px; font:inherit; }
+.balance-message { font-size:12px; color:#b3b8c2; margin:8px 0 0; }
 .balance-table .balance-status { white-space:normal; min-width:145px; max-width:250px; }
 `;
 
 export function balancesMarkup() {
-    return `<section id="balanceSection" aria-labelledby="balanceTitle">
-      <div class="balance-toolbar"><h2 id="balanceTitle">上游站点</h2>
+    return `<section id="balanceSection" class="admin-card" aria-labelledby="balanceTitle">
+      <div class="balance-toolbar"><h2 id="balanceTitle">上游站点余额</h2>
         <span id="balanceState" class="muted" role="status">读取中</span>
         <button id="refreshBalancesBtn" type="button" aria-label="刷新余额" title="刷新余额"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="/admin/assets/flow-icons.svg#icon-history"></use></svg></button>
       </div>

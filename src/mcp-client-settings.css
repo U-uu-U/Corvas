@@ -25,4 +25,12 @@
 .mcp-client-actions button { padding: 8px 12px; font-size: 12px; }
 .mcp-secret:not(:focus) { -webkit-text-security: disc; }
 .mcp-server-hint { display: block; font-size: 12px; opacity: .65; margin: 6px 0 2px; line-height: 1.5; }
-.mcp-server-settings .mcp-client-actions { margin-top: 4px; }
+.mcp-server-settings .mcp-client-actions { margin-top: 8px; }
+.mcp-server-mode { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; margin: 6px 0; }
+.mcp-server-mode select { font-size: 12px; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(128,128,128,.25); background: transparent; color: inherit; }
+.mcp-security-details { margin: 6px 0; font-size: 12px; }
+.mcp-security-details summary { cursor: pointer; opacity: .82; user-select: none; }
+.mcp-security-options { display: grid; gap: 6px; margin: 8px 0; padding-left: 4px; }
+.mcp-security-options label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.mcp-security-token-row { margin-top: 6px; }
+.mcp-security-token-row button { padding: 4px 10px; font-size: 12px; }

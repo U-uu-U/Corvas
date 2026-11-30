@@ -7,6 +7,9 @@ const crypto = require('node:crypto');
 const Module = require('node:module');
 const sharp = require('sharp');
 
+// Exercise legacy transport contracts separately from the retirement gate.
+test.beforeEach(t => t.mock.method(require('../shared/relay-sites.cjs'), 'isRetiredRelay', () => false));
+
 let profile;
 let fetchFixture;
 let Bridge;

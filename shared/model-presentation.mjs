@@ -3,7 +3,7 @@ import { selectGenerationHealth } from './model-generation-health.mjs';
 const PRESENTATION_FIELDS = ['label', 'description', 'routeLabel', 'routeGroup', 'routeGroupLabel', 'routeGroupDescription', 'routeModelLabel'];
 const PRICE_UNITS = { request: '次', image: '张', second: '秒' };
 const SALE_PRICE_UNITS = { ...PRICE_UNITS, million_tokens: '百万 Token' };
-const SALE_PRICE_HOSTS = { 'art.ravenhash.org': '老站', 'cart.ravenhash.org': '新站' };
+const SALE_PRICE_HOSTS = { 'art.ravenhash.org': '老站', 'ai.ravenhash.org': 'New API', 'vids.ravenhash.org': '企业站', 'cart.ravenhash.org': '已退役站点' };
 const SALE_PRICE_FIELDS = ['host', 'status', 'currency', 'kind', 'source', 'updatedAt', 'prices', 'note'];
 
 // Display metadata never changes the wire model, endpoint or account binding.
@@ -33,7 +33,13 @@ export function getModelPresentation(entry, provider = {}) {
     try { host = new URL(provider.endpoint).hostname.toLowerCase(); } catch (_) { /* No configured endpoint. */ }
     if (entry && Object.hasOwn(entry, 'salePrices')) {
         const matches = Array.isArray(entry.salePrices) ? entry.salePrices.filter(price => price?.host === host) : [];
-        const selected = matches.length === 1 && isModelSalePricing(matches[0]) ? matches[0] : null;
+        let selected = matches.length === 1 && isModelSalePricing(matches[0]) ? matches[0] : null;
+        const group = provider.relayAccount?.group;
+        if (host === 'ai.ravenhash.org' && group && selected?.status === 'known') {
+            const prices = selected.prices.filter(price => price.label === group || price.label.startsWith(`${group} · `));
+            selected = { ...selected, prices, status: prices.length ? 'known' : 'unknown',
+                ...(!prices.length ? { note: '当前 Key 分组价格以 New API 账单为准' } : {}) };
+        }
         result.salePricing = selected;
         result.price = null;
         if (selected?.status === 'known') {
@@ -50,6 +56,27 @@ export function getModelPresentation(entry, provider = {}) {
     if (pricing.status === 'unknown') result.price = null;
     else if (pricing.status === 'known' && isSalePrice(pricing)) {
         const { amount, currency, unit, kind, source, updatedAt } = pricing;
+        if (host === 'vids.ravenhash.org') {
+            const multiplier = Number(provider?.relayAccount?.rateMultiplier);
+            if (Number.isFinite(multiplier) && multiplier > 0) {
+                const scaled = Number((amount * multiplier).toFixed(4));
+                result.price = { amount: scaled, currency, unit, kind, source, updatedAt };
+                result.salePricing = {
+                    host,
+                    status: 'known',
+                    currency,
+                    kind,
+                    source,
+                    updatedAt,
+                    prices: [{
+                        label: String(provider?.relayAccount?.group || '企业专享').trim() || '企业专享',
+                        amount: scaled,
+                        unit
+                    }]
+                };
+            }
+            return result;
+        }
         result.price = { amount, currency, unit, kind, source, updatedAt };
     }
     return result;

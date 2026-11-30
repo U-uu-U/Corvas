@@ -303,14 +303,34 @@ function createGateway(options = {}) {
                 customerMessageAudit.needsReview = true;
             }
             const clientId = req.headers['x-request-id'] || req.headers['x-log-id'];
+            const sanitizedClassification = sanitizePrivate(privateErrorFields(classificationPayload), prompts);
+            const fallbackAnalysisInput = (() => {
+                if (!sanitizedClassification || typeof sanitizedClassification !== 'object') return '';
+                const parts = [], seen = new Set();
+                const visit = (value, depth = 0) => {
+                    if (depth > 4 || parts.length >= 4) return;
+                    if (typeof value === 'string' && value.trim()) {
+                        const text = value.trim();
+                        if (!seen.has(text)) { seen.add(text); parts.push(text); }
+                    } else if (Array.isArray(value)) {
+                        value.slice(0, 4).forEach(item => visit(item, depth + 1));
+                    } else if (value && typeof value === 'object') {
+                        for (const key of ['message', 'msg', 'detail', 'description', 'reason', 'failReason', 'fail_reason', 'failure_reason', 'error_message', 'errorMessage', 'status_msg', 'code', 'error_code', 'error', 'Error', 'errors']) {
+                            if (Object.hasOwn(value, key)) visit(value[key], depth + 1);
+                        }
+                    }
+                };
+                visit(sanitizedClassification);
+                return sanitizeText(parts.join(' | ').slice(0, 500));
+            })();
             const record = { requestId, relayLogId, createdAt: startedAt, completedAt: new Date().toISOString(),
                 elapsedMs: Date.now() - startedTime, method: req.method, path: target.pathname,
                 clientRequestId: typeof clientId === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(clientId) ? sanitizeText(clientId) : null,
                 request: metadata, upstreamStatus: status, upstreamBodyBytesSent: bytesSent,
                 responseIds: { ...responseIds, ...privateResponseIds(payload) }, taskId: result.body.task_id || null,
                 error: sanitizePrivate(privateErrorFields(payload), prompts), publicError: result.body.error, billingState: 'unknown',
-                classificationError: sanitizePrivate(privateErrorFields(classificationPayload), prompts),
-                analysisInput: needsAnalysis ? (customerMessageAudit.customerMessage || '') : undefined,
+                classificationError: sanitizedClassification,
+                analysisInput: needsAnalysis ? (customerMessageAudit.customerMessage || fallbackAnalysisInput) : undefined,
                 analysisScope: needsAnalysis ? crypto.createHash('sha256').update(JSON.stringify([
                     diagnosticLedger?.rows?.[0]?.channel_id || '', metadata.model || '',
                     metadata.model ? '' : (result.body.task_id || target.pathname || requestId)

@@ -465,7 +465,7 @@ test('model prices prefer the data directory override to the bundled seed', asyn
     const server = await startServer();
     try {
         const fixture = modelPriceFixture();
-        fixture.sites[0].host = 'cart.ravenhash.org';
+        fixture.sites[0].host = 'ai.ravenhash.org';
         fixture.sites[0].label = 'New site';
         delete fixture.sites[0].models[0].ids;
         fixture.sites[0].models[0].prices[0].amount = 0;
@@ -768,7 +768,7 @@ test('旧预览表单提交失败及草稿均保留编辑内容，统一入口�
         const loaded = await fetch(`${server.base}/admin?channel=preview&version=${draftName}`, { headers: { cookie } });
         assert.match(await loaded.text(), /name="channel" value="stable"/);
         const script = await fetch(`${server.base}/admin/assets/admin-editor.mjs`, { headers: { cookie } }).then(response => response.text());
-        assert.match(script, /window.location.href = '\/admin'/);
+        assert.match(script, /window\.location\.href = `\$\{base\}\/admin`/);
         assert.match((await openAdmin(server.base, cookie)).html, /name="channel" value="stable"/);
         const badChannel = await postForm(server.base, '/admin/save',
             { csrf, channel: 'preveiw', content: JSON.stringify(legacy) }, { cookie });
@@ -777,4 +777,26 @@ test('旧预览表单提交失败及草稿均保留编辑内容，统一入口�
     } finally {
         await server.cleanup();
     }
+});
+
+test('OPTIONS CORS 仅限公开只读接口，error-analysis 查询限流', async t => {
+    const server = await startServer();
+    t.after(server.cleanup);
+
+    const optConfig = await fetch(`${server.base}/config`, { method: 'OPTIONS' });
+    assert.equal(optConfig.status, 204);
+    assert.equal(optConfig.headers.get('access-control-allow-origin'), '*');
+
+    const optAdmin = await fetch(`${server.base}/admin`, { method: 'OPTIONS' });
+    assert.equal(optAdmin.status, 204);
+    assert.equal(optAdmin.headers.get('access-control-allow-origin'), null);
+
+    const target = `${server.base}/error-analysis/ea_${'b'.repeat(32)}`;
+    for (let i = 0; i < 60; i++) {
+        const res = await fetch(target);
+        assert.equal(res.status, 200);
+    }
+    const limited = await fetch(target);
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get('retry-after'), '60');
 });

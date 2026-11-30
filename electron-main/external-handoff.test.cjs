@@ -7,6 +7,7 @@ const Ajv = require('ajv');
 const { ExternalHandoffService } = require('./external-handoff.cjs');
 const { toolId } = require('./mcp-client.cjs');
 const { HANDOFF_TOOL_DEFINITIONS } = require('../shared/handoff-tools.cjs');
+const { migrateSteps } = require('../shared/workflow-graph.cjs');
 const copy = value => JSON.parse(JSON.stringify(value));
 
 function harness(t) {
@@ -82,6 +83,85 @@ test('persists original material identity, detects source changes, and isolates 
     assert.equal(h.create().id, task.id, 'retries preserve the original request even after source removal');
 });
 
+test('application workflow tool calls are restricted to snapshotted connection IDs', async t => {
+    const h = harness(t);
+    const task = h.create({ target: 'workflow', workflow: { id: 'render', name: 'Render', revision: 2,
+        steps: [{ appId: 'custom', name: 'Custom renderer', kind: 'local', url: '', serverId: 'b', instruction: 'Render' }] } });
+    h.claim(task);
+    assert.deepEqual((await h.service.tools({ projectId: 'p', taskId: task.id })).servers.map(server => server.id), ['b']);
+    await assert.rejects(h.service.call(h.callInput(task, { serverId: 'x', toolName: 'query', binding: 'binding-x-query' })), { code: 'TOOL_CHANGED' });
+    assert.equal((await h.service.call(h.callInput(task))).status, 'completed');
+    assert.throws(() => h.create({ target: 'workflow', requestId: 'empty' }), { code: 'INVALID_ARGUMENTS' });
+});
+
+function createGraphTask(h, manual = false) {
+    const graph = migrateSteps([{ appId: 'blender', instruction: 'Prepare model' }]);
+    if (manual) {
+        graph.nodes.splice(2, 0, { id: 'review', type: 'manual', title: 'Review', inputType: 'model', outputType: 'model', instruction: 'Confirm model', x: 500, y: 0 });
+        graph.edges = [{ from: 'input', to: 'step-1' }, { from: 'step-1', to: 'review' }, { from: 'review', to: 'output' }];
+    }
+    graph.nodes[1].inputType = 'model'; graph.nodes[1].outputType = 'model';
+    return h.create({ target: 'workflow', workflow: { id: 'graph', name: 'Graph', revision: 1, graph,
+        steps: [{ nodeId: 'step-1', appId: 'blender', name: 'Blender', kind: 'local', url: '', serverId: 'b', instruction: 'Prepare model' }] } });
+}
+
+test('workflow nodes enforce sequence, real artifacts, manual confirmation and original-project output', async t => {
+    const h = harness(t), task = createGraphTask(h, true); h.claim(task);
+    const base = { projectId: 'p', taskId: task.id, clientId: 'codex-client' };
+    assert.equal(task.currentNodeId, 'step-1');
+    assert.equal(task.currentInputs.references[0].nodeId, 'model');
+    await assert.rejects(h.service.call(h.callInput(task)), /归属/);
+    await assert.rejects(h.service.call(h.callInput(task, { nodeId: 'step-1' })), /running/);
+    assert.throws(() => h.service.node({ ...base, nodeId: 'output', status: 'completed' }), /顺序/);
+    h.service.node({ ...base, nodeId: 'step-1', status: 'running' });
+    const call = { ...h.callInput(task), nodeId: 'step-1' };
+    assert.equal((await h.service.call(call)).status, 'completed');
+    assert.throws(() => h.service.node({ ...base, nodeId: 'step-1', status: 'completed' }), /实际产物/);
+    assert.throws(() => h.service.node({ ...base, nodeId: 'step-1', status: 'completed', resultNodeIds: ['other'] }), /原项目/);
+    assert.throws(() => h.service.update({ ...base, status: 'completed' }), /handoff.node/);
+    const output = path.join(h.directory, 'cleaned.glb'); fs.writeFileSync(output, 'cleaned-model');
+    const complete = { ...base, nodeId: 'step-1', status: 'completed', files: [output] };
+    let result = h.service.node(complete);
+    assert.equal(result.currentNodeId, 'review'); assert.equal(result.status, 'awaiting_user');
+    assert.equal(h.service.node(complete).currentNodeId, 'review', 'completion receipt is idempotent');
+    assert.equal((await h.service.call(call)).reused, true, 'completed calls can be recovered without re-execution');
+    assert.throws(() => h.service.node({ ...base, nodeId: 'review', status: 'completed' }), /用户在画布/);
+    result = h.service.confirmNode({ projectId: 'p', taskId: task.id, nodeId: 'review' });
+    assert.equal(result.currentNodeId, 'output');
+    result = h.service.node({ ...base, nodeId: 'output', status: 'completed' });
+    assert.equal(result.status, 'completed'); assert.equal(result.nodeRuns.at(-1).outputs.files[0].filePath, output);
+    const restored = h.make().get({ projectId: 'p', taskId: task.id });
+    assert.equal(restored.nodeRuns.length, 4); assert.equal(restored.status, 'completed');
+    assert.equal(h.calls.length, 1);
+});
+
+test('workflow unknown calls block completion and resume, and input changes cannot silently flow downstream', async t => {
+    const h = harness(t), task = createGraphTask(h); h.claim(task);
+    const base = { projectId: 'p', taskId: task.id, clientId: 'codex-client', nodeId: 'step-1' };
+    h.service.node({ ...base, status: 'running' });
+    h.client.result = () => { throw new Error('Interrupted after dispatch'); };
+    await h.service.call({ ...h.callInput(task), nodeId: 'step-1' });
+    assert.equal(h.service.get({ projectId: 'p', taskId: task.id }).nodeRuns[1].displayStatus, 'unknown');
+    assert.throws(() => h.service.node({ ...base, status: 'completed', files: [h.modelPath] }), /核验/);
+    assert.throws(() => h.service.resumeNode({ projectId: 'p', taskId: task.id, nodeId: 'step-1' }), /已确认/);
+    h.service.update({ projectId: 'p', taskId: task.id, clientId: 'codex-client', resolvedCalls: [{ requestId: 'operation-1', status: 'failed', summary: 'Verified scene was not changed' }] });
+    h.service.node({ ...base, status: 'failed', summary: 'Needs retry' });
+    h.service.resumeNode({ projectId: 'p', taskId: task.id, nodeId: 'step-1' });
+    fs.writeFileSync(h.modelPath, 'changed original');
+    assert.throws(() => h.service.node({ ...base, status: 'running' }), /素材已变更/);
+});
+
+test('local input file snapshots survive restart and missing outputs never complete a graph', t => {
+    const h = harness(t), graph = migrateSteps([{ appId: 'blender', instruction: 'Prepare' }]);
+    const task = h.create({ target: 'workflow', referenceNodeIds: [], referenceFiles: [h.modelPath], workflow: { id: 'files', name: 'Files', revision: 0, graph,
+        steps: [{ nodeId: 'step-1', appId: 'blender', name: 'Blender', kind: 'local', url: '', serverId: 'b', instruction: 'Prepare' }] } });
+    assert.equal(task.currentInputs.files[0].filePath, h.modelPath);
+    h.claim(task);
+    const base = { projectId: 'p', taskId: task.id, clientId: 'codex-client', nodeId: 'step-1' };
+    assert.throws(() => h.service.node({ ...base, status: 'completed', files: [path.join(h.directory, 'missing.glb')] }), /不存在/);
+    assert.equal(h.make().get({ projectId: 'p', taskId: task.id }).referenceFiles[0], h.modelPath);
+});
+
 test('claims validate conversation URLs, enforce owner, and only attach original-project results', t => {
     const h = harness(t), task = h.create();
     const base = { projectId: 'p', taskId: task.id, clientId: 'codex-client' };
@@ -109,7 +189,7 @@ test('discovery returns real schemas with no MCP configuration and connects only
     assert.deepEqual(found.tools[0].inputSchema, h.servers[1].tools[0].inputSchema);
     assert.equal(found.tools[0].binding, h.bindings.get(toolId('r', 'rhino_scene')));
     assert.doesNotMatch(JSON.stringify(found), /hidden-token|headers|private-command|private-args|private.invalid/);
-    assert.equal(HANDOFF_TOOL_DEFINITIONS.length, 6);
+    assert.equal(HANDOFF_TOOL_DEFINITIONS.length, 10);
     assert.throws(() => h.service.execute('flow_canvas.handoff.create', {}), { code: 'TOOL_NOT_FOUND' });
     assert.throws(() => h.service.execute('flow_canvas.handoff.list', {}), { code: 'INVALID_ARGUMENTS' });
 });

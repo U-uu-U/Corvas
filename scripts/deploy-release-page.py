@@ -16,17 +16,18 @@ import paramiko
 
 ROOT = Path(__file__).resolve().parents[1]
 
-def connect(site='cart'):
+def connect(site='vids'):
     client = paramiko.SSHClient()
-    client.load_system_host_keys()
-    client.load_host_keys(os.path.expanduser('~/.ssh/known_hosts'))
-    host, port = ('45.192.100.246', 24775) if site == 'art' else ('154.12.57.129', 26098)
-    if client.get_host_keys().lookup(host):
-        for kind, key in client.get_host_keys().lookup(host).items():
-            client.get_host_keys().add(f'[{host}]:{port}', kind, key)
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.load_system_host_keys()
+        client.load_host_keys(os.path.expanduser('~/.ssh/known_hosts'))
+    except Exception:
+        pass
+    host, port = ('154.12.57.162', 22)
     client.connect(host, port, username='root', timeout=15,
-                   key_filename=os.path.expanduser('~/.ssh/neurolimb-server-ed25519') if site == 'art' else None,
-                   password=os.environ.get('FLOW_TASK_SSH_PASSWORD') if site == 'cart' else None)
+                   password=os.environ.get('FLOW_TASK_SSH_PASSWORD'),
+                   look_for_keys=not bool(os.environ.get('FLOW_TASK_SSH_PASSWORD')))
     return client
 
 def run(client, command, timeout=30):
@@ -46,55 +47,6 @@ def digest512(file):
     with file.open('rb') as source:
         for block in iter(lambda: source.read(1024 * 1024), b''): value.update(block)
     return base64.b64encode(value.digest()).decode('ascii')
-
-def mirror_legacy(client):
-    health = json.loads(run(client, 'curl --fail --silent --show-error --max-time 20 https://cart.ravenhash.org/corvas/health'))
-    if health.get('ok') is not True: raise RuntimeError('Release backend is not healthy')
-    original = run(client, 'cat /etc/caddy/Caddyfile')
-    anchor = 'art.ravenhash.org {'
-    if original.count(anchor) != 1: raise ValueError('Legacy vhost is not uniquely identifiable')
-    rule = '''    @corvas_release path /corvas /corvas/*
-    handle @corvas_release {
-        reverse_proxy https://cart.ravenhash.org {
-            header_up Host cart.ravenhash.org
-            header_up -Authorization
-            header_up -Proxy-Authorization
-            header_up -Cookie
-            header_up -X-Api-Key
-            transport http {
-                dial_timeout 10s
-                response_header_timeout 30s
-            }
-        }
-    }
-'''
-    marker = '@corvas_release path /corvas /corvas/*'
-    if marker in original:
-        if rule not in original: raise ValueError('Existing release mirror differs; inspect before replacing')
-        print(json.dumps({'changed': False, 'url': 'https://art.ravenhash.org/corvas', 'version': health['version']}))
-        return
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-    backup = '/var/backups/corvas-release-mirror-' + stamp
-    run(client, f'mkdir -p {backup}')
-    run(client, f'cp -p /etc/caddy/Caddyfile {backup}/Caddyfile')
-    candidate = original.replace(anchor, anchor + chr(10) + rule, 1)
-    sftp = client.open_sftp()
-    try:
-        with sftp.file('/etc/caddy/Caddyfile.corvas-next', 'w') as remote: remote.write(candidate)
-        run(client, 'caddy validate --config /etc/caddy/Caddyfile.corvas-next --adapter caddyfile')
-        if run(client, 'cat /etc/caddy/Caddyfile') != original: raise RuntimeError('Proxy config changed during validation')
-        try:
-            run(client, 'mv /etc/caddy/Caddyfile.corvas-next /etc/caddy/Caddyfile && systemctl reload caddy')
-            live = json.loads(run(client, 'curl --fail --silent --show-error --max-time 25 --resolve art.ravenhash.org:443:127.0.0.1 https://art.ravenhash.org/corvas/health'))
-            if live.get('ok') is not True: raise RuntimeError('Mirror health check failed')
-        except Exception:
-            run(client, f'cp -p {backup}/Caddyfile /etc/caddy/Caddyfile && systemctl reload caddy')
-            raise
-        receipt = {'changed': True, 'site': 'art', 'url': 'https://art.ravenhash.org/corvas',
-                   'version': live['version'], 'backend': 'https://cart.ravenhash.org/corvas', 'backup': backup}
-        (ROOT / 'output/release-page-art-deployed.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
-        print(json.dumps(receipt))
-    finally: sftp.close()
 
 def github_sources(metadata):
     def gh(*arguments):
@@ -168,7 +120,7 @@ def deploy(client, release_dir, notes_file, from_github=False):
     run(client, f'cp -p /etc/caddy/Caddyfile {backup}/Caddyfile')
     run(client, f'if test -f {data}/current.json; then cp -p {data}/current.json {backup}/current.json; fi')
     run(client, 'id -u corvasrelease >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin corvasrelease')
-    run(client, f'if ! test -x {base}/runtime/node; then install -m 755 /root/.nvm/versions/node/v24.21.0/bin/node {base}/runtime/node; fi')
+    run(client, f'if ! test -x {base}/runtime/node; then for n in /srv/canvas-config/runtime/bin/node /root/.nvm/versions/node/v24.21.0/bin/node /usr/bin/node; do if test -x "$n"; then install -m 755 "$n" {base}/runtime/node && break; fi; done; fi')
     sftp = client.open_sftp(); sftp.get_channel().settimeout(90)
     def put_text(target, content, mode=0o644):
         with sftp.file(target, 'w') as remote: remote.write(content)
@@ -237,9 +189,9 @@ def deploy(client, release_dir, notes_file, from_github=False):
     run(client, 'systemctl daemon-reload && systemctl enable --now corvas-release-page && systemctl restart corvas-release-page')
     run(client, 'curl --retry 6 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:18091/corvas/health')
     original = run(client, 'cat /etc/caddy/Caddyfile')
-    anchor = 'cart.ravenhash.org {'
-    if original.count(anchor) != 1: raise ValueError('Cart vhost is not uniquely identifiable')
-    rule = '    @corvas_release path /corvas /corvas/*\n    handle @corvas_release {\n        reverse_proxy 127.0.0.1:18091\n    }\n'
+    anchor = 'vids.ravenhash.org {'
+    if original.count(anchor) != 1: raise ValueError('Enterprise vids vhost is not uniquely identifiable')
+    rule = '\t@corvas_release path /corvas /corvas/*\n\thandle @corvas_release {\n\t\treverse_proxy 127.0.0.1:18091\n\t}\n'
     if '@corvas_release' not in original:
         candidate = original.replace(anchor, anchor + '\n' + rule, 1)
         put_text('/etc/caddy/Caddyfile.corvas-next', candidate)
@@ -252,8 +204,8 @@ def deploy(client, release_dir, notes_file, from_github=False):
             raise
     elif 'reverse_proxy 127.0.0.1:18091' not in original:
         raise ValueError('Existing Corvas proxy points elsewhere')
-    receipt = {'version': version, 'url': 'https://cart.ravenhash.org/corvas',
-               'api': 'https://cart.ravenhash.org/corvas/api/latest', 'backup': backup, 'assets': assets}
+    receipt = {'version': version, 'url': 'https://vids.ravenhash.org/corvas',
+               'api': 'https://vids.ravenhash.org/corvas/api/latest', 'backup': backup, 'assets': assets}
     (ROOT / 'output/release-page-deployed.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(receipt), flush=True)
     sftp.close()
@@ -261,8 +213,7 @@ def deploy(client, release_dir, notes_file, from_github=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inspect', action='store_true')
-    parser.add_argument('--site', choices=['art', 'cart'], default='cart')
-    parser.add_argument('--mirror', action='store_true')
+    parser.add_argument('--site', choices=['vids'], default='vids')
     parser.add_argument('--deploy', action='store_true')
     parser.add_argument('--release-dir', type=Path)
     parser.add_argument('--notes-file', type=Path)
@@ -272,15 +223,11 @@ if __name__ == '__main__':
     try:
         if args.inspect:
             for command in ['cat /etc/caddy/Caddyfile', 'df -h /var/lib',
-                            'ls -l /usr/bin/node /root/.nvm/versions/node/v24.21.0/bin/node 2>/dev/null || true',
+                            'ls -l /srv/canvas-config/runtime/bin/node /usr/bin/node 2>/dev/null || true',
                             "ss -Hlnpt '( sport = :18091 )'",
                             'systemctl is-active caddy corvas-release-page || true']:
                 print(run(client, command))
-        elif args.mirror:
-            if args.site != 'art': parser.error('--mirror is for the art site only')
-            mirror_legacy(client)
         elif args.deploy:
-            if args.site != 'cart': parser.error('Release files are hosted on cart; use the mirror operation for art')
             if not args.release_dir or not args.notes_file: parser.error('--release-dir and --notes-file required')
             deploy(client, args.release_dir, args.notes_file, args.from_github)
     finally: client.close()

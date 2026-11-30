@@ -16,9 +16,9 @@ function element(tag = 'input', value = '') {
 }
 
 const entry = (model, kind = 'video', overrides = {}) => ({ id: model, kind,
-    catalog: { model, hosts: ['art.ravenhash.org', 'cart.ravenhash.org'] }, ...overrides });
+    catalog: { model, hosts: ['ai.ravenhash.org'] }, ...overrides });
 const catalog = (...models) => ({ catalogMode: 'remote',
-    catalogScope: { hosts: ['art.ravenhash.org', 'cart.ravenhash.org'], kinds: ['video'] }, models });
+    catalogScope: { hosts: ['ai.ravenhash.org'], kinds: ['video'] }, models });
 
 function harness(t, config = catalog(entry('first'), entry('second'))) {
     const previousGlobals = new Map(['document', 'window', 'alert'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -43,7 +43,7 @@ function harness(t, config = catalog(entry('first'), entry('second'))) {
         providers: [], globalConfig: {}, editingProviderId: null, formCatalogBinding: null,
         apiForm: element('form'), apiFormTitle: element(), addApiBtn: element('button'),
         formName: element(), formCapability: element('select', 'image'), formType: element('select', 'openai'),
-        formEndpoint: element('input', 'https://art.ravenhash.org'), formKey: element('input', 'fixture-key'),
+        formEndpoint: element('input', 'https://ai.ravenhash.org'), formKey: element('input', 'fixture-key'),
         formModel: element(), fetchedModelSelect: element('select'), fetchedModelOptions: element('datalist'),
         additionalModelsEl: element('div'), fetchModelsBtn: element('button'), addModelSlotBtn: element('button'),
         modelFetchStatus: element('span'), fetchedModels: [], modelFormRequestVersion: 0,
@@ -54,7 +54,7 @@ function harness(t, config = catalog(entry('first'), entry('second'))) {
 
 test('relay connection is not acknowledged when encrypted API persistence fails', async t => {
     const { sidebar } = harness(t);
-    const original = { id: 'existing', capability: 'video', endpoint: 'https://art.ravenhash.org/v1', apiKey: 'keep' };
+    const original = { id: 'existing', capability: 'video', endpoint: 'https://ai.ravenhash.org/v1', apiKey: 'keep' };
     sidebar.providers = [original];
     sidebar.globalConfig = { videoProviderId: 'existing' };
     sidebar.apiConfigReady = Promise.resolve();
@@ -62,11 +62,41 @@ test('relay connection is not acknowledged when encrypted API persistence fails'
     sidebar.apiConfigUpdatedAt = '2026-10-09T00:00:00Z';
     globalThis.window.flowCanvas.apiConfig = { save: async () => ({ success: false }) };
     globalThis.window.flowCanvas.ai.fetchModels = async () => ({ success: true, models: ['first'] });
-    await assert.rejects(sidebar._connectRelayAccount({ site: 'art', userId: 'user1', username: 'Fixture',
-        tokenId: '10', apiKey: 'sk-fixtureOnly123' }), /could not be saved/);
+    await assert.rejects(sidebar._connectRelayAccount({ site: 'ai', userId: 'user1', username: 'Fixture',
+        tokenId: '10', apiKey: 'sk-fixtureOnly123' }), { code: 'RELAY_CONFIG_SAVE_FAILED' });
     assert.deepEqual(sidebar.providers, [original]);
     assert.deepEqual(sidebar.globalConfig, { videoProviderId: 'existing' });
     assert.equal(sidebar.apiConfigRevision, 4);
+});
+
+test('MCP account commands reject pending local edits and roll back a refused durable commit', async t => {
+    const { sidebar } = harness(t);
+    sidebar.providers = [{ id: 'video', capability: 'video', endpoint: 'https://ai.ravenhash.org/v1', apiKey: 'fixture-key', model: 'first',
+        modelAvailability: { models: ['first', 'second'], checkedAt: '2026-10-26T00:00:00Z' } }];
+    sidebar.globalConfig = { videoProviderId: 'video::model:first', preserve: true };
+    sidebar.apiConfigRevision = 4; sidebar.apiConfigUpdatedAt = '2026-10-26T00:00:00Z';
+    sidebar.apiConfigReady = Promise.resolve();
+    const before = sidebar._apiConfigSnapshot();
+    let writes = 0;
+    globalThis.window.flowCanvas.apiConfig = { commit: async () => { writes++; return { success: false, code: 'ACCOUNT_CONFIG_CONFLICT' }; } };
+    const command = { action: 'select', accountId: 'video', kind: 'video', model: 'second', providerId: 'video::model:second', baseRevision: 3 };
+    await assert.rejects(sidebar._applyAccountCommand(command), { code: 'ACCOUNT_CONFIG_CONFLICT' });
+    assert.equal(writes, 0);
+    await assert.rejects(sidebar._applyAccountCommand({ ...command, baseRevision: 4 }), { code: 'ACCOUNT_CONFIG_CONFLICT' });
+    assert.equal(writes, 1);
+    assert.deepEqual(sidebar._apiConfigSnapshot(), before);
+});
+
+test('AI video template selects the AI endpoint and only video catalog entries', t => {
+    const aiEntry = (model, kind) => entry(model, kind, { catalog: { model, hosts: ['ai.ravenhash.org'] } });
+    const { sidebar } = harness(t, { catalogMode: 'remote', models: [aiEntry('gpt-image-2', 'image'), aiEntry('b_seedance_v2.0', 'video')] });
+    sidebar.formEndpoint.value = 'https://ai.ravenhash.org/v1';
+    sidebar.formEndpointEdited = true;
+    sidebar._applyTemplate('ravenhash-video-ai');
+    assert.equal(sidebar.formEndpoint.value, 'https://ai.ravenhash.org/v1');
+    assert.equal(sidebar.formCapability.value, 'video');
+    assert.equal(sidebar.formModel.value, 'b_seedance_v2.0');
+    assert.deepEqual(sidebar.fetchedModels, ['b_seedance_v2.0']);
 });
 
 test('relay import verifies each selected key and never saves unsupported catalog roles', async t => {
@@ -102,10 +132,10 @@ test('a timed-out account verification cannot save later when its request finish
     globalThis.window.flowCanvas.apiConfig = { save: async () => { saves++; return { success: true }; } };
     globalThis.window.flowCanvas.ai.fetchModels = () => new Promise(resolve => { finish = resolve; });
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const pending = sidebar._connectRelayAccount({ site: 'art', userId: '1', tokenId: '2', apiKey: 'sk-fixtureOnly123' });
+    const pending = sidebar._connectRelayAccount({ site: 'ai', userId: '1', tokenId: '2', apiKey: 'sk-fixtureOnly123' });
     await Promise.resolve();
     const rejected = assert.rejects(pending, /核验超时/);
-    t.mock.timers.tick(25001);
+    t.mock.timers.tick(50001);
     await rejected;
     finish({ success: true, models: ['first'] });
     await Promise.resolve();
@@ -138,7 +168,7 @@ test('manual model verification persists per account and is discarded when crede
 
 test('remote video default applies to new nodes while explicit node and personal selections stay fixed', t => {
     const { sidebar, state } = harness(t, { ...catalog(entry('first'), entry('second')), defaultModels: { video: 'second' } });
-    sidebar.providers = [{ id: 'video', endpoint: 'https://art.ravenhash.org/v1', capability: 'video',
+    sidebar.providers = [{ id: 'video', endpoint: 'https://ai.ravenhash.org/v1', capability: 'video',
         model: 'first', models: [], modelCatalog: 'remote', apiKey: 'fixture-only' }];
     sidebar.globalConfig.videoProviderId = 'video';
     const provider = sidebar.getVideoProviderConfig();
@@ -160,7 +190,7 @@ test('remote video default applies to new nodes while explicit node and personal
     assert.equal(state.saved, 1, 'Only the explicit user selection is persisted');
 });
 
-for (const host of ['art.ravenhash.org', 'cart.ravenhash.org']) {
+for (const host of ['ai.ravenhash.org']) {
     test(`${host} selects video from CONFIG without fetching upstream models`, async t => {
         const config = catalog(entry('first'), entry('disabled', 'video', {
             catalog: { model: 'disabled', hosts: [host], enabled: false }
@@ -196,7 +226,7 @@ test('manual fetch checks key availability without replacing CONFIG or silently 
     sidebar._syncFormCatalog({ autoCapability: true });
     window.flowCanvas.ai.fetchModels = async request => {
         state.fetches++;
-        assert.equal(request.endpoint, 'https://art.ravenhash.org/v1');
+        assert.equal(request.endpoint, 'https://ai.ravenhash.org/v1');
         assert.equal(request.apiKey, 'fixture-key');
         return { success: true, models: ['second', 'upstream-only'] };
     };
@@ -292,7 +322,7 @@ test('editing a custom text API keeps manual models and the existing text role',
 
 test('editing a remote API key retains its selected default instead of the first catalog entry', t => {
     const { sidebar, state } = harness(t);
-    const provider = { id: 'saved-video', name: 'Video', endpoint: 'https://art.ravenhash.org/v1',
+    const provider = { id: 'saved-video', name: 'Video', endpoint: 'https://ai.ravenhash.org/v1',
         capability: 'video', type: 'openai', apiKey: 'old-key', model: 'second', models: [], modelCatalog: 'remote' };
     sidebar.providers = [provider];
     sidebar.globalConfig.videoProviderId = provider.id;
@@ -310,9 +340,9 @@ test('editing a remote API key retains its selected default instead of the first
 
 test('an unavailable saved default is never replaced silently with the first remote model', t => {
     const { sidebar, state } = harness(t, catalog(entry('first'), entry('retired', 'video', {
-        catalog: { model: 'retired', hosts: ['art.ravenhash.org'], enabled: false }
+        catalog: { model: 'retired', hosts: ['ai.ravenhash.org'], enabled: false }
     })));
-    const provider = { id: 'saved-video', name: 'Video', endpoint: 'https://art.ravenhash.org/v1',
+    const provider = { id: 'saved-video', name: 'Video', endpoint: 'https://ai.ravenhash.org/v1',
         capability: 'video', type: 'openai', apiKey: 'old-key', model: 'retired', models: [], modelCatalog: 'remote' };
     sidebar.providers = [provider];
     sidebar.globalConfig.videoProviderId = provider.id;
@@ -329,7 +359,7 @@ test('an unavailable saved default is never replaced silently with the first rem
 
 test('CONFIG refresh updates an open form without changing its saved model binding', t => {
     const { sidebar, state } = harness(t);
-    const provider = { id: 'saved-video', name: 'Video', endpoint: 'https://art.ravenhash.org/v1',
+    const provider = { id: 'saved-video', name: 'Video', endpoint: 'https://ai.ravenhash.org/v1',
         capability: 'video', type: 'openai', apiKey: 'fixture-key', model: 'second', models: [], modelCatalog: 'remote' };
     sidebar.providers = [provider];
     sidebar.globalConfig.videoProviderId = provider.id;
@@ -355,7 +385,7 @@ test('CONFIG refresh updates an open form without changing its saved model bindi
 
 test('saving a malformed URL in strict remote mode reports validation instead of throwing', t => {
     const { sidebar, state } = harness(t, { catalogMode: 'remote', models: [entry('first')] });
-    for (const endpoint of ['', 'not-a-url', 'file:///tmp/models', 'https://user:pass@art.ravenhash.org/v1']) {
+    for (const endpoint of ['', 'not-a-url', 'file:///tmp/models', 'https://user:pass@ai.ravenhash.org/v1']) {
         sidebar.formEndpoint.value = endpoint;
         assert.doesNotThrow(() => sidebar._saveForm(), endpoint);
         assert.equal(state.saved, 0);
@@ -382,10 +412,11 @@ test('RavenHash key links match exact hosts and never mistake cart for art', asy
     const opened = [];
     globalThis.window.flowCanvas.shell = { openRavenHash: async site => opened.push(site) };
     for (const [endpoint, expected] of [
-        ['https://cart.ravenhash.org/v1', 'cart'], ['cart.ravenhash.org', 'cart'],
-        ['https://CART.RAVENHASH.ORG/', 'cart'], ['https://art.ravenhash.org/v1', 'art'],
-        ['https://ai.ravenhash.org/v1', 'ai'], ['https://cart.ravenhash.org.example/v1', 'ai'],
-        ['https://example.test/art.ravenhash.org', 'ai'], ['https://cart.ravenhash.org@example.test', 'ai']
+        ['https://vids.ravenhash.org/v1', 'vids'], ['vids.ravenhash.org', 'vids'],
+        ['https://ai.ravenhash.org/v1', 'ai'], ['ai.ravenhash.org', 'ai'],
+        ['https://AI.RAVENHASH.ORG/', 'ai'], ['https://art.ravenhash.org/v1', 'art'],
+        ['https://ai.ravenhash.org.example/v1', 'vids'],
+        ['https://example.test/art.ravenhash.org', 'vids'], ['https://ai.ravenhash.org@example.test', 'vids']
     ]) {
         sidebar.formEndpoint.value = endpoint;
         await sidebar._openProviderKeySite();
@@ -393,35 +424,66 @@ test('RavenHash key links match exact hosts and never mistake cart for art', asy
     }
 });
 
-test('manual new-site URL survives the video template and bare host saves as the new-site API', t => {
+test('New API video template selects its station and a bare host saves as the same API', t => {
     const { sidebar, state } = harness(t);
-    sidebar.formEndpoint.value = 'cart.ravenhash.org/';
+    sidebar.formEndpoint.value = 'ai.ravenhash.org/';
     sidebar.formEndpointEdited = true;
-    sidebar._applyTemplate('ravenhash-video');
-    assert.equal(sidebar.formEndpoint.value, 'cart.ravenhash.org/');
+    sidebar._applyTemplate('ravenhash-video-ai');
+    assert.equal(sidebar.formEndpoint.value, 'https://ai.ravenhash.org/v1');
+    sidebar.formEndpoint.value = 'ai.ravenhash.org/';
     sidebar._saveForm();
     assert.equal(state.saved, 1);
-    assert.equal(sidebar.providers[0].endpoint, 'https://cart.ravenhash.org/v1');
-    assert.equal(sidebar._getVideoProvider().endpoint, 'https://cart.ravenhash.org/v1');
+    assert.equal(sidebar.providers[0].endpoint, 'https://ai.ravenhash.org/v1');
+    assert.equal(sidebar._getVideoProvider().endpoint, 'https://ai.ravenhash.org/v1');
 });
 
-test('new-site template selects cart explicitly and old account edits retain their identity after a URL change', t => {
+test('New API template selects its endpoint and explicit account edits retain their identity', t => {
     const { sidebar, state } = harness(t);
     const provider = { id: 'saved-video', name: 'Video', capability: 'video', type: 'openai',
         endpoint: 'https://art.ravenhash.org/v1', apiKey: 'old-key', model: 'second', models: [], modelCatalog: 'remote' };
     sidebar.providers = [provider];
     sidebar.globalConfig.videoProviderId = provider.id;
     sidebar._showForm(provider);
-    sidebar._applyTemplate('ravenhash-video-cart');
-    assert.equal(sidebar.formEndpoint.value, 'https://cart.ravenhash.org/v1');
+    sidebar._applyTemplate('ravenhash-video-ai');
+    assert.equal(sidebar.formEndpoint.value, 'https://ai.ravenhash.org/v1');
     sidebar.formKey.value = 'new-site-key';
     sidebar._saveForm();
     assert.equal(state.saved, 1);
     assert.equal(sidebar.providers.length, 1);
     assert.equal(sidebar.providers[0].id, provider.id);
-    assert.equal(sidebar.providers[0].endpoint, 'https://cart.ravenhash.org/v1');
+    assert.equal(sidebar.providers[0].endpoint, 'https://ai.ravenhash.org/v1');
     assert.equal(sidebar._getVideoProvider().apiKey, 'new-site-key');
-    assert.equal(sidebar.getVideoProviderConfig({ providerId: provider.id, model: 'second' }).endpoint, 'https://cart.ravenhash.org/v1');
+    assert.equal(sidebar.getVideoProviderConfig({ providerId: provider.id, model: 'second' }).endpoint, 'https://ai.ravenhash.org/v1');
     sidebar._showForm(sidebar.providers[0]);
-    assert.equal(sidebar.formEndpoint.value, 'https://cart.ravenhash.org/v1');
+    assert.equal(sidebar.formEndpoint.value, 'https://ai.ravenhash.org/v1');
+});
+
+test('probeSite populates matching models and auto-configures form for unmanaged Sub2API sites', async t => {
+    const { sidebar } = harness(t);
+    sidebar.formCapability.value = 'video';
+    sidebar.formEndpoint.value = 'https://vids.example.com';
+    sidebar.formName.value = '';
+    sidebar.formAutoName = '';
+    sidebar.formKey.value = 'sk-user-key';
+    globalThis.window.flowCanvas.ai.probeSite = async () => ({
+        ok: true,
+        adapterType: 'sub2api',
+        siteTitle: '',
+        origin: 'https://vids.example.com',
+        host: 'vids.example.com',
+        apiBasePath: '/v1',
+        authMode: 'bearer',
+        protocols: ['openai-video', 'openai-chat'],
+        keyVerified: true,
+        keyModelIds: ['seedance-2.5', 'claude-sonnet-4-6'],
+        models: [
+            { modelId: 'seedance-2.5', kind: 'video', inKeyScope: true },
+            { modelId: 'claude-sonnet-4-6', kind: 'text', inKeyScope: true }
+        ]
+    });
+    await sidebar._fetchModelsForForm();
+    assert.equal(sidebar.formEndpoint.value, 'https://vids.example.com/v1');
+    assert.equal(sidebar.formName.value, 'vids.example.com');
+    assert.deepEqual(sidebar.fetchedModels, ['seedance-2.5']);
+    assert.match(sidebar.modelFetchStatus.textContent, /\[sub2api\]/);
 });

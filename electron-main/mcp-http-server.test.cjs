@@ -5,6 +5,7 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const FlowCanvasBridge = require('./mcp-bridge');
 const { DEFAULT_MCP_CONFIG } = require('../shared/plan-service-core.cjs');
+const { ACCOUNT_TOOL_DEFINITIONS } = require('../shared/account-tools.cjs');
 
 function freePort() {
     return new Promise((resolve, reject) => {
@@ -45,6 +46,7 @@ test('Streamable HTTP MCP endpoint lists the same tools and calls through the br
     assert.ok(names.includes('flow_canvas.health'));
     assert.ok(names.includes('flow_canvas.board.get_snapshot'));
     assert.ok(names.includes('flow_canvas.handoff.call'));
+    assert.deepEqual(tools.filter(tool => tool.name.startsWith('flow_canvas.account.')), ACCOUNT_TOOL_DEFINITIONS);
 
     const result = await client.callTool({ name: 'flow_canvas.health', arguments: {} });
     const health = JSON.parse(result.content[0].text);
@@ -58,6 +60,33 @@ test('Streamable HTTP MCP endpoint still enforces the allowed tool list', async 
     });
     const client = await connect(t, url);
     await assert.rejects(client.callTool({ name: 'flow_canvas.context.get_active_group', arguments: {} }), /not allowed/);
+});
+
+test('HTTP account tools call the account executor without invoking the internal Agent or generation', async t => {
+    const { bridge, url } = await startBridge(t);
+    const calls = [];
+    bridge.setAccountExecutor(async (name, body) => { calls.push({ name, body }); return { revision: 9, applied: name.endsWith('.select') }; });
+    bridge.agentExecutor = () => { throw new Error('Internal Agent must not handle account tools'); };
+    bridge._generateImage = () => { throw new Error('Account tools must not generate images'); };
+    const client = await connect(t, url);
+    const inputs = [{ kind: 'image' }, { accountId: 'saved-image-account', baseRevision: 8 },
+        { accountId: 'saved-image-account', model: 'gpt-image-2', kind: 'image', baseRevision: 9 }];
+    for (const [index, tool] of ACCOUNT_TOOL_DEFINITIONS.entries()) {
+        const result = await client.callTool({ name: tool.name, arguments: inputs[index] });
+        assert.deepEqual(JSON.parse(result.content[0].text), { revision: 9, applied: tool.name.endsWith('.select') });
+    }
+    assert.deepEqual(calls, ACCOUNT_TOOL_DEFINITIONS.map((tool, index) => ({ name: tool.name, body: inputs[index] })));
+});
+
+test('explicitly disabled HTTP account tools never reach the account executor', async t => {
+    const { bridge, url } = await startBridge(t, {
+        allowedTools: DEFAULT_MCP_CONFIG.allowedTools.filter(name => !name.startsWith('flow_canvas.account.'))
+    });
+    let calls = 0;
+    bridge.setAccountExecutor(() => { calls++; throw new Error('must not run'); });
+    const client = await connect(t, url);
+    for (const tool of ACCOUNT_TOOL_DEFINITIONS) await assert.rejects(client.callTool({ name: tool.name, arguments: {} }), /not allowed/);
+    assert.equal(calls, 0);
 });
 
 test('Streamable HTTP MCP endpoint rejects unknown tools as MCP errors', async t => {
@@ -141,4 +170,69 @@ test('Streamable HTTP MCP endpoint rejects foreign Host and Origin headers', asy
     assert.equal(await post({ Host: 'evil.example' }), 403);
     assert.equal(await post({ Origin: 'http://evil.example' }), 403);
     assert.equal(await post({}), 200);
+});
+
+test('legacy REST routes reject DNS rebinding, cross-site and non-JSON requests', async t => {
+    const { port } = await startBridge(t);
+    const request = (method, path, headers, body) => new Promise((resolve, reject) => {
+        const req = require('node:http').request({ host: '127.0.0.1', port, path, method, headers }, res => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode));
+        });
+        req.on('error', reject);
+        req.end(body);
+    });
+    const body = JSON.stringify({ prompt: 'x' });
+    assert.equal(await request('GET', '/health', { Host: `rebind.example:${port}` }), 403);
+    assert.equal(await request('GET', '/health', { Origin: 'https://evil.example' }), 403);
+    assert.equal(await request('POST', '/images/generate', { 'Content-Type': 'text/plain' }, body), 403);
+    assert.equal(await request('POST', '/images/generate', { Origin: 'null', 'Content-Type': 'application/json' }, body), 403);
+    assert.equal(await request('GET', '/health', {}), 200);
+    assert.equal(await request('GET', '/health', { Host: `localhost:${port}` }), 200);
+    assert.equal(await request('GET', '/health', { Origin: `http://127.0.0.1:${port}` }), 200);
+});
+
+test('selectable permission modes enforce standard protection and allow open mode or bearer token auth', async t => {
+    const { bridge, port, url } = await startBridge(t);
+    const httpReq = (method, path, headers = {}, body = undefined) => new Promise((resolve, reject) => {
+        const req = require('node:http').request({ host: '127.0.0.1', port, path, method, headers: {
+            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers } }, res => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }));
+        });
+        req.on('error', reject);
+        req.end(body);
+    });
+
+    const deniedPatch = await httpReq('PATCH', '/config', {}, JSON.stringify({ port }));
+    assert.equal(deniedPatch.status, 403);
+    assert.equal(deniedPatch.json.code, 'MCP_PERMISSION_DENIED');
+
+    const deniedEndpoint = await httpReq('POST', '/videos/generate', {}, JSON.stringify({
+        prompt: 'x',
+        providerConfig: { endpoint: 'https://custom.example/v1', apiKey: 'sk-test' }
+    }));
+    assert.equal(deniedEndpoint.status, 403);
+    assert.equal(deniedEndpoint.json.code, 'MCP_PERMISSION_DENIED');
+
+    assert.equal((await httpReq('POST', '/agent/tools/flow_canvas.account.list', {}, '{}')).status, 404);
+
+    bridge.setSecurityPolicy({ accessMode: 'open' });
+    const allowedPatch = await httpReq('PATCH', '/config', {}, JSON.stringify({ port }));
+    assert.equal(allowedPatch.status, 200);
+
+    bridge.setSecurityPolicy({ accessMode: 'standard', permissions: { requireAuthToken: true }, authToken: 'secret-token-for-test-123456' });
+    assert.equal((await httpReq('GET', '/health')).status, 200);
+    assert.equal((await httpReq('GET', '/config')).status, 401);
+    assert.equal((await httpReq('GET', '/config', { Authorization: 'Bearer secret-token-for-test-123456' })).status, 200);
+
+    await assert.rejects(connect(t, url), /401|Unauthorized|HTTP/i);
+    const authedClient = new Client({ name: 'corvas-authed-test', version: '1.0.0' });
+    await authedClient.connect(new StreamableHTTPClientTransport(url, {
+        requestInit: { headers: { Authorization: 'Bearer secret-token-for-test-123456' } }
+    }));
+    t.after(() => authedClient.close());
+    const contextResult = await authedClient.callTool({ name: 'flow_canvas.context.get_active_group', arguments: {} });
+    assert.ok(JSON.parse(contextResult.content[0].text).context);
 });

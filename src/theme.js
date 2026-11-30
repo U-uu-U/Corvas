@@ -30,12 +30,45 @@ function mixAccent(accent, target, amount) {
     return `#${mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')}`;
 }
 
+function relativeLuminance(hex) {
+    const [r, g, b] = getAccentRgb(hex).map(channel => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(first, second) {
+    const values = [relativeLuminance(first), relativeLuminance(second)].sort((a, b) => b - a);
+    return (values[0] + 0.05) / (values[1] + 0.05);
+}
+
+export function getAccentContrastColors(accent) {
+    const normalized = normalizeAccent(accent);
+    const darkText = '#17171c';
+    const whiteText = '#ffffff';
+    const foreground = contrastRatio(normalized, darkText) >= contrastRatio(normalized, whiteText)
+        ? darkText : whiteText;
+    let readable = mixAccent(normalized, 0, 0.28);
+    for (let step = 29; step <= 100 && contrastRatio(readable, whiteText) < 4.5; step++) {
+        readable = mixAccent(normalized, 0, step / 100);
+    }
+    const strong = readable;
+    const strongForeground = contrastRatio(strong, darkText) >= contrastRatio(strong, whiteText)
+        ? darkText : whiteText;
+    return { foreground, readable, strongForeground };
+}
+
 function setAccentVariables(accent, root) {
     const normalized = normalizeAccent(accent);
     const [r, g, b] = getAccentRgb(normalized);
+    const contrastColors = getAccentContrastColors(normalized);
     root.style.setProperty('--accent', normalized);
     root.style.setProperty('--accent-hover', mixAccent(normalized, 0, 0.14));
-    root.style.setProperty('--accent-strong', mixAccent(normalized, 0, 0.28));
+    root.style.setProperty('--accent-strong', contrastColors.readable);
+    root.style.setProperty('--accent-readable', contrastColors.readable);
+    root.style.setProperty('--accent-foreground', contrastColors.foreground);
+    root.style.setProperty('--accent-strong-foreground', contrastColors.strongForeground);
     root.style.setProperty('--accent-border', mixAccent(normalized, 255, 0.52));
     root.style.setProperty('--accent-rgb', `${r}, ${g}, ${b}`);
     root.style.setProperty('--hover-bg', `rgba(${r}, ${g}, ${b}, 0.07)`);
@@ -79,6 +112,9 @@ export function getThemeColor(name, fallback) {
 export function initTheme({ root = document.documentElement, storage = globalThis.localStorage } = {}) {
     const initial = applyTheme(readTheme(storage), root);
     const accent = setAccentVariables(readAccent(storage, DEFAULT_ACCENTS[initial]), root);
+    const colorPicker = document.getElementById('flowCanvasAccentColor');
+    const colorValue = document.getElementById('flowCanvasAccentValue');
+    const resetButton = document.getElementById('flowCanvasAccentResetBtn');
     const select = document.getElementById('flowCanvasThemeSelect');
     if (select) {
         select.value = initial;
@@ -86,15 +122,17 @@ export function initTheme({ root = document.documentElement, storage = globalThi
             const next = applyTheme(select.value, root);
             try {
                 storage?.setItem(THEME_STORAGE_KEY, next);
+                if (!storage?.getItem(ACCENT_STORAGE_KEY)) {
+                    const nextAccent = setAccentVariables(DEFAULT_ACCENTS[next], root);
+                    if (colorPicker) colorPicker.value = nextAccent;
+                    if (colorValue) colorValue.textContent = nextAccent.toUpperCase();
+                }
             } catch (_) {
                 // Theme changes should still apply when storage is unavailable.
             }
             select.value = next;
         });
     }
-    const colorPicker = document.getElementById('flowCanvasAccentColor');
-    const colorValue = document.getElementById('flowCanvasAccentValue');
-    const resetButton = document.getElementById('flowCanvasAccentResetBtn');
     if (!colorPicker) return initial;
     colorPicker.value = accent;
     if (colorValue) colorValue.textContent = accent.toUpperCase();

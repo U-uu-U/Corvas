@@ -8,6 +8,7 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 const { WORKFLOW_TOOL_DEFINITIONS, HUNYUAN_RHINO_WORKFLOW } = require('../shared/workflow-tools.cjs');
 const { HANDOFF_TOOL_DEFINITIONS } = require('../shared/handoff-tools.cjs');
+const { ACCOUNT_TOOL_DEFINITIONS } = require('../shared/account-tools.cjs');
 
 test('stdio MCP exposes and calls the shared board transaction tools', async (t) => {
     const bridgeRequests = [];
@@ -167,6 +168,49 @@ test('model CONFIG refresh errors retain the applied revision through stdio', as
     });
     assert.equal(response.error.data.code, 'MODEL_CONFIG_REFRESH_FAILED');
     assert.deepEqual(response.error.data.details.status, status);
+});
+
+test('stdio account tools expose strict credential-free schemas and use dedicated account routes', async t => {
+    const requests = [];
+    const bridge = http.createServer(async (req, res) => {
+        requests.push({ method: req.method, path: req.url, body: await readJson(req) });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, result: { revision: 4, accounts: [{ id: 'image-account', hasKey: true }] } }));
+    });
+    await listen(bridge);
+    t.after(() => closeServer(bridge));
+    const client = spawnMcpClient(t, bridge);
+    const listed = await client.request('tools/list', {});
+    const accountTools = listed.result.tools.filter(tool => tool.name.startsWith('flow_canvas.account.'));
+    assert.deepEqual(accountTools, ACCOUNT_TOOL_DEFINITIONS);
+    assert.equal(accountTools[0].annotations.readOnlyHint, true);
+    const inputs = {
+        list: { kind: 'image' },
+        verify: { accountId: 'image-account', baseRevision: 3 },
+        select: { accountId: 'image-account', model: 'gpt-image-2.5-sunburst', kind: 'image', baseRevision: 4 }
+    };
+    const ajv = new Ajv({ allErrors: true });
+    for (const tool of accountTools) {
+        const input = inputs[tool.name.split('.').at(-1)];
+        const validate = ajv.compile(tool.inputSchema);
+        assert.equal(validate(input), true);
+        for (const field of ['apiKey', 'endpoint', 'prompt', 'generate']) assert.equal(validate({ ...input, [field]: 'not-accepted' }), false);
+        const called = await client.request('tools/call', { name: tool.name, arguments: input });
+        assert.deepEqual(JSON.parse(called.result.content[0].text), { revision: 4, accounts: [{ id: 'image-account', hasKey: true }] });
+        assert.deepEqual(requests.at(-1), { method: 'POST', path: `/account/tools/${encodeURIComponent(tool.name)}`, body: input });
+    }
+    assert.equal(requests.length, 3);
+    assert.ok(requests.every(request => request.path.startsWith('/account/tools/')));
+});
+
+test('account tool permission denial does not issue any bridge request', async () => {
+    const { createCorvasMcp } = await import('./flow-canvas-tools.mjs');
+    const called = [];
+    const mcp = createCorvasMcp({ baseUrl: 'http://127.0.0.1:1', authorizeTool: name => { called.push(name); return false; } });
+    for (const tool of ACCOUNT_TOOL_DEFINITIONS) {
+        await assert.rejects(mcp.callTool(tool.name, {}), error => error.data?.status === 403 && /not allowed/.test(error.message));
+    }
+    assert.deepEqual(called, ACCOUNT_TOOL_DEFINITIONS.map(tool => tool.name));
 });
 
 test('stdio MCP exposes workflows and forwards them directly to workflow routes', async t => {

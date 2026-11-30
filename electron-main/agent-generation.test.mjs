@@ -12,6 +12,11 @@ import { imageGenerationRequestParams } from '../src/generation-request-params.j
 import { createAgentServices } from './agent-services.cjs';
 import { applyGeneratorStackResult } from '../shared/generation-result-state.mjs';
 import { applyBoardTransaction, createBoardSnapshot } from '../src/board-transaction.js';
+import relaySites from '../shared/relay-sites.cjs';
+
+// Keep legacy protocol fixtures independent of the station retirement policy,
+// which is exercised with real submission rejection in video-generation-availability.test.cjs.
+test.beforeEach(t => t.mock.method(relaySites, 'isRetiredRelay', () => false));
 
 const copy = value => structuredClone(value);
 const op = (id, nodeType = 'image', config = {}) => ({
@@ -689,10 +694,10 @@ describe('AgentGeneration execution', () => {
             ['seedance-2.5-480p', '480p', 30], ['seedance-2.5-720p', '720p', 30], ['seedance-2.5-1080p', '1080p', 30]
         ];
         for (const [model, resolution, maxDuration] of models) {
-            const p = { ...provider('videos', 'video', model), endpoint: 'https://cart.ravenhash.org/v1' };
+            const p = { ...provider('videos', 'video', model), endpoint: 'https://art.ravenhash.org/v1' };
             // A permissive catalog cannot override the verified upstream wire contract.
             const modelConfig = { schemaVersion: 1, catalogMode: 'remote', models: [{ id: 'zhubo-test', kind: 'video',
-                match: { model: [`^${model.replaceAll('.', '\\.')}$`] }, catalog: { model, hosts: ['cart.ravenhash.org'] },
+                match: { model: [`^${model.replaceAll('.', '\\.')}$`] }, catalog: { model, hosts: ['art.ravenhash.org'] },
                 options: { duration: { type: 'range', min: 1, max: 60 },
                     ratio: { type: 'enum', values: ['adaptive', '16:9', '9:16'] },
                     resolutionTier: { type: 'enum', values: ['480p', '720p', '1080p'] } },
@@ -778,7 +783,7 @@ describe('AgentGeneration execution', () => {
 
     test('Yueqi Pro 720 preserves endpoint-specific duration and media limits through Agent preflight', async t => {
         const model = 'seedance-2.5-pro-720';
-        for (const host of ['art.ravenhash.org', 'cart.ravenhash.org', 'yueqi.icu']) {
+        for (const host of ['art.ravenhash.org', 'yueqi.icu']) {
             const p = { ...provider('videos', 'video', model), endpoint: `https://${host}/v1` };
             const modelConfig = { schemaVersion: 1, catalogMode: 'remote', models: [{
                 id: 'yueqi-pro-720', kind: 'video', match: { model: ['^seedance-2\\.5-pro-720$'] },

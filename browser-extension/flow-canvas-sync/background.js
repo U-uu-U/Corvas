@@ -176,10 +176,31 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false }).catch(() => {});
 });
 
+function isExtensionUiSender(sender) {
+  const prefix = `chrome-extension://${chrome.runtime.id}/`;
+  return sender?.id === chrome.runtime.id
+    && typeof sender?.url === 'string'
+    && sender.url.startsWith(prefix);
+}
+
+function isAllowedRemoteSyncSender(sender) {
+  if (isExtensionUiSender(sender)) return true;
+  const senderUrl = String(sender?.tab?.url || sender?.url || '');
+  return /^https:\/\/(?:ai|art)\.ravenhash\.org\//i.test(senderUrl);
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'REMOTE_TASKS_SYNC') {
+    if (!isAllowedRemoteSyncSender(sender)) {
+      sendResponse({ success: false, error: '未授权的任务同步来源' });
+      return false;
+    }
     mergeRemoteTasks(message.payload).then(() => sendResponse({ success: true }));
     return true;
+  }
+  if (!isExtensionUiSender(sender)) {
+    sendResponse({ success: false, error: '未授权的消息来源' });
+    return false;
   }
   if (message?.type === 'GET_SYNC_STATE') {
     Promise.all([getState(), sendNative({ action: 'ping' })]).then(([state, native]) => {

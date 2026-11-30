@@ -6,6 +6,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const Module = require('node:module');
 const sharp = require('sharp');
+// MIME and upload-cache fixtures retain the historical relay protocol.
+test.beforeEach(t => t.mock.method(require('../shared/relay-sites.cjs'), 'isRetiredRelay', () => false));
 let profile;
 let fetchFixture;
 const originalLoad = Module._load;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { addCatalogModel, applyCatalogFields, catalogGroups, catalogGroupKey, catalogModelPrices, catalogModelSource, catalogModelSummary, createCatalogGroup,
+import { addCatalogModel, applyCatalogFields, catalogGroups, catalogGroupKey, catalogModelPrices, catalogModelSource, catalogModelSummary, catalogSiteOptions, classifyModelSite, createCatalogGroup,
     createCatalogHistory, deleteCatalogGroup, deleteCatalogModel, groupCatalogModel, moveCatalogModel, normalizeCatalogWorkspace, placeCatalogGroup, renameCatalogGroup, reorderCatalog, reorderCatalogGroup, setCatalogDefaultModel, setCatalogEnabled,
     toggleCatalogVisibility } from './lib/admin-catalog-model.mjs';
 import { applyEditorValues, readEditorValues } from './lib/admin-editor-model.mjs';
@@ -38,14 +38,14 @@ test('model cards show independently verified site prices and billing units inst
         prices: [{ label: '', amount: 6, unit: 'request' }] };
     const snapshot = { checkedAt: '2026-09-23T00:00:00Z', sites: [
         { host: 'art.ravenhash.org', models: [record] },
-        { host: 'cart.ravenhash.org', models: [{ ...record, prices: [{ label: '720p', amount: 1.25, unit: 'second' }] }] }
+        { host: 'ai.ravenhash.org', models: [{ ...record, prices: [{ label: '720p', amount: 1.25, unit: 'second' }] }] }
     ] };
     const texts = entry => catalogModelPrices(entry, snapshot).map(line => line.text);
-    assert.deepEqual(texts(entry), ['老站价格：¥6.00/次', '新站价格：720p ¥1.25/秒']);
+    assert.deepEqual(texts(entry), ['老站价格：¥6.00/次', 'New API价格：720p ¥1.25/秒']);
     assert.deepEqual(texts({ id: 'legacy' }), texts(entry));
-    assert.deepEqual(texts({ ...entry, catalog: { model: 'other' } }), ['老站价格：未接入', '新站价格：未接入']);
-    assert.deepEqual(texts({ id: 'unknown' }), ['老站价格：待绑定模型', '新站价格：待绑定模型']);
-    assert.deepEqual(texts({ kind: 'image', catalog: { model: 'unverified-image' } }), ['老站价格：待核对', '新站价格：待核对']);
+    assert.deepEqual(texts({ ...entry, catalog: { model: 'other' } }), ['老站价格：未接入', 'New API价格：未接入']);
+    assert.deepEqual(texts({ id: 'unknown' }), ['老站价格：待绑定模型', 'New API价格：待绑定模型']);
+    assert.deepEqual(texts({ kind: 'image', catalog: { model: 'unverified-image' } }), ['老站价格：待核对', 'New API价格：待核对']);
     record.active = false;
     record.prices[0].amount = 0;
     assert.equal(texts(entry)[0], '老站价格：¥0.00/次（已下架）');
@@ -372,4 +372,49 @@ test('capability summaries use only declared parameters and never include pricin
     assert.equal(catalogModelSummary({ options: { duration: { type: 'enum', values: [5, 10] } },
         capabilities: { referenceImages: { supported: true } } }), '5/10 秒；支持图参考');
     assert.equal(catalogModelSummary({}), '');
+});
+
+test('classifyModelSite and catalogGroups siteScope cleanly separate personal, enterprise and host views', () => {
+    const config = {
+        schemaVersion: 1,
+        revision: 80,
+        sites: [
+            { id: 'vids-ravenhash-org', name: 'Sub2API', host: 'vids.ravenhash.org', origin: 'https://vids.ravenhash.org', adapterType: 'sub2api' }
+        ],
+        models: [
+            { id: 'p1', kind: 'video', catalog: { model: 'm-personal', hosts: ['ai.ravenhash.org'], enabled: true }, presentation: { label: '个人主用', routeGroup: 'g1', routeGroupLabel: '个人分组' } },
+            { id: 'e1', kind: 'video', catalog: { model: 'm-enterprise', hosts: ['vids.ravenhash.org'], enabled: true }, presentation: { label: '企业专线', routeGroup: 'g2', routeGroupLabel: '企业分组' } },
+            { id: 's1', kind: 'video', catalog: { model: 'm-shared', hosts: ['ai.ravenhash.org', 'dist.ravenhash.org'], enabled: true }, presentation: { label: '双端共用', routeGroup: 'g1', routeGroupLabel: '个人分组' } },
+            { id: 'o1', kind: 'video', catalog: { model: 'm-other', hosts: ['shanhai.vnshu.cn'], enabled: true }, presentation: { label: '三方渠道' } }
+        ]
+    };
+
+    assert.equal(classifyModelSite(config.models[0], config).scope, 'personal');
+    assert.equal(classifyModelSite(config.models[1], config).scope, 'enterprise');
+    assert.equal(classifyModelSite(config.models[2], config).scope, 'shared');
+    assert.equal(classifyModelSite(config.models[3], config).scope, 'third-party');
+
+    const summary = catalogSiteOptions(config);
+    assert.equal(summary.all, 4);
+    assert.equal(summary.personal, 2);
+    assert.equal(summary.enterprise, 2);
+
+    const personalIds = catalogGroups(config, { siteScope: 'personal' }).flatMap(g => g.entries.map(e => e.id));
+    assert.deepEqual(personalIds, ['p1', 's1']);
+
+    const enterpriseIds = catalogGroups(config, { siteScope: 'enterprise' }).flatMap(g => g.entries.map(e => e.id));
+    assert.deepEqual(enterpriseIds, ['e1', 's1']);
+
+    const hostIds = catalogGroups(config, { siteScope: 'host:shanhai.vnshu.cn' }).flatMap(g => g.entries.map(e => e.id));
+    assert.deepEqual(hostIds, ['o1']);
+
+    const siteRoles = { 'vids.ravenhash.org': 'third-party' };
+    const overriddenRole = classifyModelSite(config.models[1], config, siteRoles);
+    assert.equal(overriddenRole.scope, 'third-party');
+    assert.equal(overriddenRole.label, '上游供应站');
+    assert.equal(overriddenRole.tone, 'neutral');
+    const overriddenEnterpriseIds = catalogGroups(config, { siteScope: 'enterprise', siteRoles }).flatMap(g => g.entries.map(e => e.id));
+    assert.deepEqual(overriddenEnterpriseIds, ['s1']);
+    const overriddenOpts = catalogSiteOptions(config, siteRoles);
+    assert.match(overriddenOpts.hosts.find(h => h.host === 'vids.ravenhash.org').label, /上游供应站/);
 });

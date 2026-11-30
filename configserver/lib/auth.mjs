@@ -42,13 +42,19 @@ export function parseCookies(header) {
         const index = part.indexOf('=');
         if (index < 0) continue;
         const name = part.slice(0, index).trim();
-        if (name) cookies.set(name, decodeURIComponent(part.slice(index + 1).trim()));
+        if (!name || cookies.has(name)) continue;
+        try {
+            cookies.set(name, decodeURIComponent(part.slice(index + 1).trim()));
+        } catch {
+            // Skip malformed percent-encoded cookie values.
+        }
     }
     return cookies;
 }
 
-export function serializeCookie(name, value, { maxAgeSeconds = 0, secure = false } = {}) {
-    const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Strict'];
+export function serializeCookie(name, value, { maxAgeSeconds = 0, secure = false, path = '/' } = {}) {
+    const cookiePath = String(path || '/').trim() || '/';
+    const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${cookiePath}`, 'HttpOnly', 'SameSite=Strict'];
     if (secure) parts.push('Secure');
     parts.push(maxAgeSeconds > 0 ? `Max-Age=${Math.floor(maxAgeSeconds)}` : 'Max-Age=0');
     return parts.join('; ');
@@ -58,6 +64,28 @@ export function createAuth({ passwordRecord, now = () => Date.now(), logger = co
     if (!passwordRecord) throw new Error('createAuth 需要密码哈希（请先设置 CONFIG_ADMIN_PASSWORD 或 data/admin.json）');
     const sessions = new Map();
     const failures = new Map(); // ip → { count, firstAt, blockedUntil }
+    const MAX_FAILURE_IPS = 10000;
+    const MAX_SESSIONS = 1000;
+
+    function pruneFailures() {
+        const current = now();
+        for (const [key, entry] of failures) {
+            if (current - entry.firstAt > FAILURE_WINDOW_MS) failures.delete(key);
+        }
+        while (failures.size >= MAX_FAILURE_IPS) {
+            failures.delete(failures.keys().next().value);
+        }
+    }
+
+    function pruneSessions() {
+        const current = now();
+        for (const [key, entry] of sessions) {
+            if (entry.expiresAt <= current) sessions.delete(key);
+        }
+        while (sessions.size >= MAX_SESSIONS) {
+            sessions.delete(sessions.keys().next().value);
+        }
+    }
 
     function failureState(ip) {
         const record = failures.get(ip);
@@ -82,6 +110,7 @@ export function createAuth({ passwordRecord, now = () => Date.now(), logger = co
             record.blockedUntil = now() + FAILURE_WINDOW_MS;
             logger.warn(`[configserver] 登录失败次数过多，已暂时封禁 ${ip}（${MAX_FAILURES} 次/${FAILURE_WINDOW_MS / 60000} 分钟）`);
         }
+        if (!failures.has(ip) && failures.size >= MAX_FAILURE_IPS) pruneFailures();
         failures.set(ip, record);
     }
 
@@ -93,6 +122,7 @@ export function createAuth({ passwordRecord, now = () => Date.now(), logger = co
             registerFailure(ip);
             return { ok: false, error: '账号或密码不正确' };
         }
+        if (sessions.size >= MAX_SESSIONS) pruneSessions();
         const token = crypto.randomBytes(32).toString('base64url');
         // csrf 与 session 绑定：即使浏览器被诱导发起跨站表单，攻击者也拿不到这个值。
         sessions.set(token, { ip, createdAt: now(), expiresAt: now() + SESSION_TTL_MS, csrf: crypto.randomBytes(16).toString('hex') });

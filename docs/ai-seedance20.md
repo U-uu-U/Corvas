@@ -46,3 +46,61 @@ New API 仍可能保留按渠道类型推导的通用 OpenAI 标签；本型号�
 文档 SHA-256：`3b60f2bfe9feaaafd932a09c0c83e27748265cfc01dddd352fc2b7dfc17cdc44`。
 两份 JSON 示例已通过当前插件的 decodeRequest 校验，未提交收费生成任务。
 当时画布 CONFIG 中该模型为 disabled/hidden，本次没有重新启用。
+
+## 2026-10-15 上游模型名修复
+
+New API 渠道 106 曾连续返回 HTTP 404 `model not found or inactive`。只读核对发现，
+上游 `http://38.76.169.86:8080/v1/models` 当前返回的公开模型名是
+`b_seedance_v2.0`，而适配器容器环境仍使用旧映射 `UPSTREAM_MODEL=seedance_v2.0`。
+
+已将 New API 专用适配器容器改为 `UPSTREAM_MODEL=b_seedance_v2.0`，保留原渠道、插件、
+上游地址和鉴权 Key。修复后用 4 秒非法时长请求做非收费校验：旧模型名返回“model not found
+or inactive”404，新模型名返回“no billing rule for this model/seconds”400，证明模型路由
+已经识别，且校验在上游计费前终止。容器健康检查通过，未提交有效 15 秒任务。
+
+本地 `server/seedance-direct/compose.yml` 已同步固定 `UPSTREAM_MODEL=b_seedance_v2.0`，
+避免后续重建容器时回退到旧名称。
+
+## 2026-10-15 画布视频接入与实测
+
+AI 站原有视频条目被停用且未归组，CONFIG 会把未归组视频规范化为隐藏。
+已单独启用 `ravenhash-ai-video.seedance20-direct` 并加入 `seedance20-ai` 分组，
+当前发布为 r72 `20261015T053430-r72.json`，enabled/visible 均为 true。
+启用回执 `8a7e558e-2844-47bf-b44b-3d612192c74e`；归组前备份位于
+`/var/lib/flow-config/operations/ai-seedance20-group-1792042470703`。
+
+用户提供的 Key 经本站模型列表核验，仅返回 `b_seedance_v2.0`；已通过本机加密配置
+保存为 `AI Seedance 2.0` 视频账号，ID `api_1792041990843eago7`，现有生图账号保留。
+画布已可读取该账号的 15 秒、16:9/9:16、最多 9 图及 2 元/次售价信息。
+
+客户端站点入口改名为“AI 站”，新增“AI 站视频”快捷模板。远端目录尚未加载时，
+按原始账号 ID 保留已保存的远程图片、视频及文字选择，不再因变体列表为空清除绑定。
+仍按 CONFIG 目录和 Key 权限选择模型，没有将图片 Key 转换成视频 Key。
+
+45 项相关测试和 ESLint 通过；独立源码版 Electron 窗口验证启动、重启保留账号、
+视频参数控件与 AI 站视频模板。截图和无密钥回执位于
+`output/ai-seedance-live-20261015/`。
+
+用户授权的一次真实测试已从画布提交：15 秒、16:9、纯文本，客户端仅发送一次 POST。
+New API 任务 `task_n2En4V5uAZyJYtfrG5uZXfMUPKYFDpLW`，上游任务 `104617`。
+该任务成功受理，随后于北京时间 2026-10-15 13:55 被上游标记 failed，原因是
+“AI 模型服务过载或限流”。New API tasks 表状态 FAILURE 与画布错误一致；本次无 404，
+没有可下载视频，没有重提第二次生成。客户排查编号
+`fc_c42e7d0d67f5b555c0c0e55e95d15e9b`。
+
+## 2026-10-16 二次开发对接文档
+
+按用户提供的用户版文档结构，重写并发布 `docs/api/newapi-seedance-2.0.md`，包含鉴权、
+参考图、提交、轮询、下载、模型列表、错误响应及完整 Python 示例。文档遵循本站实际
+`POST /v1/videos`、`GET /v1/videos/{id}`、字符串任务 ID 和 `video_url` 协议，仍为
+15 秒、9 图、9:16/16:9、2 元/次；未照搬上游路径、共享图片处理凭据或上游账务字段。
+
+使用现有该模型分组的测试 Key，从独立 Python 请求本站公网：模型列表 HTTP 200 且包含
+`b_seedance_v2.0`；原测试任务查询 HTTP 200；4 秒无效参数在插件校验返回 HTTP 400，
+没有新建收费任务。两份 curl 请求已通过当前插件解码，Python 示例通过模拟提交、续查、
+无凭据下载及不确定提交不重试检查。未新增真实出片验证。
+
+通过已有发布脚本更新模型元数据 ID 3，回读确认渠道和计价配置未变；公网说明摘要与本地
+一致。备份：`/root/flow-canvas-operations/newapi-sd20-doc-20261016T042631Z`。
+文档 SHA-256：`e18f1b721c92b5beea4edece10f2c19f018259b3cfc50de6d03935351133a944`。
+同内容客户 TXT 导出位于 `output/api/b_seedance_v2.0-API对接文档.txt`。

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentSidebar } from './agent-sidebar.js';
+import { modelConfigStore } from './model-config.js';
 
 test('missing and unauthorized image bindings never borrow an unrelated default key', () => {
     const image = { id: 'image', capability: 'image', model: 'gpt-image-2', models: ['gpt-image-2'], apiKey: 'fixture' };
@@ -13,6 +14,25 @@ test('missing and unauthorized image bindings never borrow an unrelated default 
     assert.equal(sidebar.getImageProviderConfig({ providerId: nano.id, model: image.model }), null);
     assert.equal(sidebar.getImageProviderConfig({ providerId: image.id, model: image.model }).apiKey, 'fixture');
     assert.equal(sidebar.getImageProviderConfig().apiKey, 'nano-fixture');
+});
+
+test('saved remote image and video selections survive an unexpanded fallback catalog', t => {
+    const original = modelConfigStore.getConfig;
+    t.after(() => { modelConfigStore.getConfig = original; });
+    modelConfigStore.getConfig = () => ({ catalogMode: 'fallback', models: [] });
+    for (const variants of [false, true]) {
+        const providers = ['image', 'video'].map(kind => ({ id: `ai-${kind}`, capability: kind,
+            model: kind === 'image' ? 'gemini-nano-banana-2.1' : 'b_seedance_v2.0',
+            endpoint: 'https://ai.ravenhash.org/v1', apiKey: 'fixture', modelCatalog: 'remote' }));
+        const globalConfig = Object.fromEntries(providers.map(p => [`${p.capability}ProviderId`,
+            p.id + (variants ? `::model:${p.model}` : '')]));
+        const sidebar = Object.assign(Object.create(AgentSidebar.prototype), { providers, globalConfig });
+        const before = structuredClone(globalConfig);
+        assert.deepEqual(sidebar._providerVariants(), []);
+        sidebar._ensureProviderRoles();
+        assert.equal(sidebar.globalConfig.videoProviderId, before.videoProviderId);
+        assert.equal(sidebar.globalConfig.imageProviderId, before.imageProviderId);
+    }
 });
 
 test('correct image configuration cannot leak through a stale text-node binding', () => {

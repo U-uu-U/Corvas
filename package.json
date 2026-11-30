@@ -1,6 +1,6 @@
 {
     "name": "corvas",
-    "version": "1.6.0-beta.25",
+    "version": "1.6.0-beta.26",
     "description": "本地素材管理、无限画布与 AI 图片/视频创作桌面应用",
     "main": "electron-main/entry.cjs",
     "scripts": {
@@ -66,6 +66,7 @@
             "dist/**/*",
             "electron-main/**/*",
             "shared/**/*",
+            "!shared/model-channels.source.csv",
             "src/{package.json,board-transaction.js,graph-model.js,node-types.js,generator-result-stack.js,generation-request-params.js,generation-progress.js,image-node-settings.js,image-intent-pipeline.js,provider-capabilities.js,reference-citations.js,model-config.js,model-config-default.js,model-config-capabilities.js}",
             "mcp/**/*",
             "package.json",

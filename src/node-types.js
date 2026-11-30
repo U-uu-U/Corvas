@@ -625,7 +625,12 @@ NODE_TYPES['image'] = {
                 _resultMediaType: result?.images?.[index]?.mediaType
                     || result?.mediaType
                     || localResourceType(imageUrl),
-                _resultItem: index === 0 ? (result?.item || null) : null,
+                _resultItem: result?.images?.[index] ? {
+                    ...(index === 0 ? result?.item || {} : {}),
+                    ...result.images[index],
+                    pixelWidth: result.images[index].width,
+                    pixelHeight: result.images[index].height
+                } : index === 0 ? (result?.item || null) : null,
                 _resultUrl: filePaths.length ? null : (result?.url || null),
                 _midjourney: result?.midjourney || null,
                 _candidateIndex: result?.images?.[index]?.candidateIndex || null,

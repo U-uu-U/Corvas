@@ -1,5 +1,6 @@
 const MAX_ERROR_REPORT_BYTES = 2 * 1024 * 1024;
 const REQUEST_ID = /^(?:rh|fc)_[A-Za-z0-9_-]{8,80}$/;
+const NEW_API_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
 const SUBMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const SECRET_FIELDS = new Set(['apikey', 'authorization', 'proxyauthorization', 'cookie', 'setcookie', 'password',
     'secret', 'token', 'accesstoken', 'refreshtoken', 'idtoken', 'signature', 'privatekey', 'env',
@@ -11,8 +12,16 @@ const SECRET_FIELDS = new Set(['apikey', 'authorization', 'proxyauthorization', 
 function classifyErrorReportSite(endpoint) {
     try {
         const host = new globalThis.URL(String(endpoint || '')).hostname.toLowerCase();
-        return host === 'art.ravenhash.org' ? 'art' : host === 'cart.ravenhash.org' ? 'cart' : 'unknown';
+        return host === 'vids.ravenhash.org' ? 'vids'
+            : host === 'art.ravenhash.org' ? 'art'
+                : host === 'ai.ravenhash.org' ? 'ai'
+                    : host === 'cart.ravenhash.org' ? 'cart'
+                        : 'unknown';
     } catch { return 'unknown'; }
+}
+
+function isErrorDiagnosticId(value, site) {
+    return typeof value === 'string' && (REQUEST_ID.test(value) || ((site === 'ai' || site === 'vids') && NEW_API_ID.test(value)));
 }
 
 function sanitizeErrorReport(value, secrets = [], seen = new WeakSet(), depth = 0) {
@@ -78,18 +87,20 @@ function normalizeErrorSubmission(input) {
     const diagnostic = input.diagnostic;
     if (!diagnostic || typeof diagnostic !== 'object' || Array.isArray(diagnostic)
         || !Array.isArray(diagnostic.events) || !Array.isArray(diagnostic.tasks)) invalid();
-    if (!['art', 'cart', 'unknown'].includes(input.site || 'unknown')) invalid();
+    if (!['vids', 'art', 'ai', 'cart', 'unknown'].includes(input.site || 'unknown')) invalid();
     if (input.requestId && (typeof input.requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(input.requestId))) invalid();
     const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
     const context = input.context && typeof input.context === 'object' && !Array.isArray(input.context) ? input.context : {};
-    const clientContext = Object.fromEntries(['requestId', 'taskId', 'clientTaskId', 'projectId', 'nodeId', 'model', 'kind',
+    const contextSite = ['vids', 'art', 'ai', 'cart'].includes(context.site) ? context.site : input.site;
+    const clientContext = Object.fromEntries(['requestId', 'serverRequestId', 'taskId', 'clientTaskId', 'projectId', 'nodeId', 'model', 'kind',
         'error', 'errorCode', 'code', 'stage', 'category', 'submissionState', 'parameterIssues', 'createdAt', 'updatedAt',
         'params', 'referenceCounts', 'providerId', 'site', 'configRevision', 'time', 'event', 'status', 'httpStatus',
         'attempts', 'retryable', 'confirmedFailure', 'submissionUnknown'].filter(key => Object.hasOwn(context, key)).map(key => [key, context[key]]));
     if (input.requestId && !clientContext.requestId) clientContext.requestId = input.requestId;
     const report = sanitizeErrorReport({ formatVersion: 1, submissionId: input.submissionId.toLowerCase(),
         description: text(input.description, 8000), contact: text(input.contact, 300), site: input.site || 'unknown',
-        requestId: REQUEST_ID.test(input.requestId || '') ? input.requestId : (REQUEST_ID.test(context.requestId || '') ? context.requestId : ''),
+        requestId: isErrorDiagnosticId(input.requestId, input.site) ? input.requestId
+            : isErrorDiagnosticId(context.requestId, contextSite) ? context.requestId : '',
         context: clientContext,
         diagnostic: { formatVersion: diagnostic.formatVersion || 1, exportedAt: diagnostic.exportedAt,
             sessionId: diagnostic.sessionId, environment: diagnostic.environment || {},
@@ -108,4 +119,4 @@ function normalizeErrorSubmission(input) {
 }
 
 module.exports = { MAX_ERROR_REPORT_BYTES, REQUEST_ID, SUBMISSION_ID, normalizeErrorSubmission,
-    sanitizeErrorReport, classifyErrorReportSite };
+    sanitizeErrorReport, classifyErrorReportSite, isErrorDiagnosticId };

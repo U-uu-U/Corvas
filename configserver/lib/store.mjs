@@ -7,6 +7,7 @@
 //   · 每次保存/应用/删除都写一条审计记录，运维能回答「谁在什么时候把哪个版本推上去了」。
 //
 // 全部写入都是「临时文件 + rename」：进程被杀不会留下半个 JSON，客户端不会读到截断内容。
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeCatalogWorkspace } from './admin-catalog-model.mjs';
@@ -26,9 +27,13 @@ export function formatTimestamp(date) {
 
 function writeFileAtomic(target, text) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(temp, text, 'utf8');
-    fs.renameSync(temp, target);
+    const temp = `${target}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+    try {
+        fs.writeFileSync(temp, text, { encoding: 'utf8', flag: 'wx' });
+        fs.renameSync(temp, target);
+    } finally {
+        if (fs.existsSync(temp)) fs.unlinkSync(temp);
+    }
 }
 
 function readJson(filePath) {
@@ -56,6 +61,40 @@ export function createConfigStore({ dataDir, seedPath = '', now = () => new Date
     if (!dataDir) throw new Error('createConfigStore 需要 dataDir');
     const configsDir = path.join(dataDir, 'configs');
     const statePath = path.join(dataDir, 'state.json');
+    const lockPath = path.join(dataDir, '.store.lock');
+
+    function withStoreLock(work) {
+        fs.mkdirSync(dataDir, { recursive: true });
+        const deadline = Date.now() + 5000;
+        const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+        let acquired = false;
+        while (!acquired) {
+            try {
+                const fd = fs.openSync(lockPath, 'wx');
+                try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() })); }
+                finally { fs.closeSync(fd); }
+                acquired = true;
+            } catch (error) {
+                if (error?.code !== 'EEXIST') throw error;
+                try {
+                    const stat = fs.statSync(lockPath);
+                    if (Date.now() - stat.mtimeMs > 30000) {
+                        fs.unlinkSync(lockPath);
+                        continue;
+                    }
+                } catch {
+                    continue;
+                }
+                if (Date.now() >= deadline) throw new Error('配置仓库正忙，请稍后重试');
+                Atomics.wait(sleepBuf, 0, 0, 10);
+            }
+        }
+        try {
+            return work();
+        } finally {
+            try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+        }
+    }
 
     function readState() {
         const state = readJson(statePath);
@@ -197,50 +236,56 @@ export function createConfigStore({ dataDir, seedPath = '', now = () => new Date
      *   revision / updatedAt / source 由服务端盖章，避免管理员手改导致客户端版本号混乱。
      */
     function save(config, { actor = 'admin', apply = true, note = '', source = 'server:artconfig.ravenhash.org', channel = 'stable' } = {}) {
-        channel = normalizeConfigChannel(channel);
-        const fields = channelFields(channel);
-        const date = now();
-        const revision = maxRevision() + 1;
-        const stamped = {
-            ...normalizeCatalogWorkspace(config),
-            schemaVersion: Number(config.schemaVersion) || 1,
-            revision,
-            updatedAt: date.toISOString(),
-            source: source || `server:${date.toISOString()}`
-        };
-        const name = nextVersionName(date, revision);
-        writeFileAtomic(versionPath(name), `${JSON.stringify(stamped, null, 2)}\n`);
+        return withStoreLock(() => {
+            channel = normalizeConfigChannel(channel);
+            const fields = channelFields(channel);
+            const date = now();
+            const revision = maxRevision() + 1;
+            const stamped = {
+                ...normalizeCatalogWorkspace(config),
+                schemaVersion: Number(config.schemaVersion) || 1,
+                revision,
+                updatedAt: date.toISOString(),
+                source: source || `server:${date.toISOString()}`
+            };
+            const name = nextVersionName(date, revision);
+            writeFileAtomic(versionPath(name), `${JSON.stringify(stamped, null, 2)}\n`);
 
-        const state = readState();
-        if (apply) {
-            state[fields.pointer] = name;
-            state[fields.appliedAt] = date.toISOString();
-        }
-        writeState(audit(state, apply ? 'save+apply' : 'save', { name, revision, actor, note, channel }));
-        return { name, revision, applied: apply, config: stamped, channel };
+            const state = readState();
+            if (apply) {
+                state[fields.pointer] = name;
+                state[fields.appliedAt] = date.toISOString();
+            }
+            writeState(audit(state, apply ? 'save+apply' : 'save', { name, revision, actor, note, channel }));
+            return { name, revision, applied: apply, config: stamped, channel };
+        });
     }
 
     // 「一键应用老的到现行」：只改指针，不碰文件内容。
     function apply(name, { actor = 'admin', note = '', channel = 'stable' } = {}) {
-        channel = normalizeConfigChannel(channel);
-        const fields = channelFields(channel);
-        const file = readConfigFile(name); // 顺带验证文件存在且是合法 JSON
-        const state = readState();
-        const previous = state[fields.pointer];
-        state[fields.pointer] = name;
-        state[fields.appliedAt] = now().toISOString();
-        writeState(audit(state, 'apply', { name, revision: file.config?.revision ?? null, actor, note, previous, channel }));
-        return { name, previous, revision: Number(file.config?.revision ?? 0), channel };
+        return withStoreLock(() => {
+            channel = normalizeConfigChannel(channel);
+            const fields = channelFields(channel);
+            const file = readConfigFile(name); // 顺带验证文件存在且是合法 JSON
+            const state = readState();
+            const previous = state[fields.pointer];
+            state[fields.pointer] = name;
+            state[fields.appliedAt] = now().toISOString();
+            writeState(audit(state, 'apply', { name, revision: file.config?.revision ?? null, actor, note, previous, channel }));
+            return { name, previous, revision: Number(file.config?.revision ?? 0), channel };
+        });
     }
 
     function remove(name, { actor = 'admin' } = {}) {
-        const state = readState();
-        if (name === state.current) throw new Error('不能删除当前正在生效的版本，请先切换到其它版本');
-        const filePath = versionPath(name);
-        if (!fs.existsSync(filePath)) throw new Error('版本不存在');
-        fs.unlinkSync(filePath);
-        writeState(audit(readState(), 'delete', { name, actor }));
-        return { name };
+        return withStoreLock(() => {
+            const state = readState();
+            if (name === state.current) throw new Error('不能删除当前正在生效的版本，请先切换到其它版本');
+            const filePath = versionPath(name);
+            if (!fs.existsSync(filePath)) throw new Error('版本不存在');
+            fs.unlinkSync(filePath);
+            writeState(audit(readState(), 'delete', { name, actor }));
+            return { name };
+        });
     }
 
     function history(limit = 50) {

@@ -13,9 +13,9 @@ function mcpHttpUrl(host, port) {
 
 // Stateless: every request gets its own server/transport pair, so no session state
 // survives between calls and concurrent agents cannot interfere with each other.
-async function handleMcpHttpRequest(req, res, { host, port, authorizeTool }) {
+async function handleMcpHttpRequest(req, res, { host, port, authToken = '', authorizeTool }) {
     const { createCorvasMcp } = await import('../mcp/flow-canvas-tools.mjs');
-    const { tools, callTool } = createCorvasMcp({ baseUrl: `http://${host}:${port}`, authorizeTool });
+    const { tools, callTool } = createCorvasMcp({ baseUrl: `http://${host}:${port}`, authToken, authorizeTool });
     const server = new Server({ name: 'flow-canvas-mcp', version }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
     server.setRequestHandler(CallToolRequestSchema, request => callTool(request.params.name, request.params.arguments));

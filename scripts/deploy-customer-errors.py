@@ -23,6 +23,11 @@ def main():
     parser.add_argument('--analysis-model')
     args = parser.parse_args()
     host, port, node = TARGETS[args.site]
+    if args.site == 'config':
+        host = os.getenv('CONFIG_SSH_HOST', host)
+        port = int(os.getenv('CONFIG_SSH_PORT', str(port)))
+    if host in ('154.12.57.46', '154.12.57.162') and os.getenv('ALLOW_RETIRED_HOST') != '1':
+        raise RuntimeError(f'Refusing retired host {host}; set CONFIG_SSH_HOST or ALLOW_RETIRED_HOST=1 to override')
     client = paramiko.SSHClient()
     client.load_system_host_keys()
     client.load_host_keys(os.path.expanduser('~/.ssh/known_hosts'))

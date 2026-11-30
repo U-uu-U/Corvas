@@ -1,6 +1,7 @@
 /* global document */
 const form = document.getElementById('requestDiagnosticsForm');
 if (form) {
+    const BASE = document.documentElement?.dataset?.configBase || '';
     const result = document.getElementById('requestDiagnosticsResult');
     const status = document.getElementById('requestDiagnosticsStatus');
     const summary = document.getElementById('requestDiagnosticsSummary');
@@ -15,7 +16,7 @@ if (form) {
         errorText.textContent = '';
         try {
             const search = new URLSearchParams({ site: form.elements.site.value, requestId: form.elements.requestId.value.trim() });
-            const response = await fetch(`/admin/request-diagnostics?${search}`, { credentials: 'same-origin', cache: 'no-store' });
+            const response = await fetch(`${BASE}/admin/request-diagnostics?${search}`, { credentials: 'same-origin', cache: 'no-store' });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || '查询失败');
             status.textContent = '查询完成';
@@ -48,7 +49,7 @@ if (form) {
         const list = document.getElementById('requestDiagnosticsReviewList');
         button.disabled = true; list.textContent = '正在读取';
         try {
-            const response = await fetch(`/admin/request-diagnostics?${new URLSearchParams({ site: form.elements.site.value, review: '1' })}`, { credentials: 'same-origin', cache: 'no-store' });
+            const response = await fetch(`${BASE}/admin/request-diagnostics?${new URLSearchParams({ site: form.elements.site.value, review: '1' })}`, { credentials: 'same-origin', cache: 'no-store' });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || '读取失败');
             list.replaceChildren();

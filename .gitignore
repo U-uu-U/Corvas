@@ -38,7 +38,12 @@ latest.yml
 .DS_Store
 Thumbs.db
 *.log
+__pycache__/
+*.pyc
+.claude/
+.codex-artifact-build/
+test-results/
 
-# ���ط�����������ֿ⣩
+# 本地分析产物（不进仓库）
 .analysis/
 build/media-tools/

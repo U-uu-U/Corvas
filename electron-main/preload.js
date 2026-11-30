@@ -78,6 +78,8 @@ contextBridge.exposeInMainWorld('flowCanvas', {
         stop: () => ipcRenderer.invoke('mcp-server:stop'),
         copy: () => ipcRenderer.invoke('mcp-server:copy'),
         copyUrl: () => ipcRenderer.invoke('mcp-server:copy-url'),
+        setSecurity: patch => ipcRenderer.invoke('mcp-server:set-security', patch),
+        rotateToken: () => ipcRenderer.invoke('mcp-server:rotate-token'),
         onShown: callback => {
             const listener = () => callback();
             ipcRenderer.on('mcp-server:shown', listener);
@@ -89,9 +91,15 @@ contextBridge.exposeInMainWorld('flowCanvas', {
         create: request => ipcRenderer.invoke('handoff:create', request),
         list: request => ipcRenderer.invoke('handoff:list', request),
         get: request => ipcRenderer.invoke('handoff:get', request),
+        skill: request => ipcRenderer.invoke('handoff:skill', request),
         copy: request => ipcRenderer.invoke('handoff:copy', request),
         open: request => ipcRenderer.invoke('handoff:open', request),
         cancel: request => ipcRenderer.invoke('handoff:cancel', request),
+        confirmNode: request => ipcRenderer.invoke('handoff:confirmNode', request),
+        resumeNode: request => ipcRenderer.invoke('handoff:resumeNode', request),
+        materials: request => ipcRenderer.invoke('handoff:materials', request),
+        chooseArtifacts: request => ipcRenderer.invoke('handoff:chooseArtifacts', request),
+        openArtifact: request => ipcRenderer.invoke('handoff:openArtifact', request),
     },
 
     hunyuan: {
@@ -117,9 +125,12 @@ contextBridge.exposeInMainWorld('flowCanvas', {
     creativeWeb: {
         open: platform => ipcRenderer.invoke('creative-web:open', platform)
     },
+    applications: Object.fromEntries(['list', 'saveApplication', 'removeApplication', 'saveWorkflow', 'removeWorkflow', 'open', 'openTaskApplication', 'connect', 'createTask', 'chooseExecutable', 'chooseInputFiles', 'skill', 'copySkill', 'exportSkill']
+        .map(action => [action, request => ipcRenderer.invoke(`application-center:${action}`, request)])),
     relay: {
         open: options => ipcRenderer.invoke('relay-browser:open', options),
         status: () => ipcRenderer.invoke('relay-browser:status'),
+        refresh: site => ipcRenderer.invoke('relay-browser:refresh', site),
         skipOnboarding: () => ipcRenderer.invoke('relay-browser:skip-onboarding'),
         onState: callback => {
             const listener = (_, state) => callback(state);
@@ -177,10 +188,21 @@ contextBridge.exposeInMainWorld('flowCanvas', {
     apiConfig: {
         load: () => ipcRenderer.invoke('api-config:load'),
         save: (config) => ipcRenderer.invoke('api-config:save', config),
+        commit: (config, baseRevision) => ipcRenderer.invoke('api-config:commit', { config, baseRevision }),
+        onCommand: callback => {
+            const listener = (_, { id, command }) => {
+                Promise.resolve().then(() => callback(command)).then(result => {
+                    ipcRenderer.send('api-config:command-complete', id, { success: result?.success === true, code: result?.code });
+                }).catch(error => ipcRenderer.send('api-config:command-complete', id, { success: false, code: error?.code }));
+            };
+            ipcRenderer.on('api-config:command', listener);
+            return () => ipcRenderer.removeListener('api-config:command', listener);
+        },
         onRelayAccountSelection: callback => {
             const listener = (_, { id, catalog }) => {
-                Promise.resolve().then(() => callback(catalog)).then(tokenIds => {
-                    ipcRenderer.send('relay-account:complete', id, Array.isArray(tokenIds) ? { tokenIds } : { canceled: true });
+                Promise.resolve().then(() => callback(catalog)).then(selection => {
+                    ipcRenderer.send('relay-account:complete', id, Array.isArray(selection) ? { tokenIds: selection }
+                        : selection?.create === true ? { create: true } : { canceled: true });
                 }).catch(() => ipcRenderer.send('relay-account:complete', id, { canceled: true }));
             };
             ipcRenderer.on('relay-account:select', listener);
@@ -189,8 +211,8 @@ contextBridge.exposeInMainWorld('flowCanvas', {
         onRelayAccount: callback => {
             const listener = (_, { id, account }) => {
                 Promise.resolve().then(() => callback(account)).then(result => {
-                    ipcRenderer.send('relay-account:complete', id, { success: result?.success === true });
-                }).catch(() => ipcRenderer.send('relay-account:complete', id, { success: false }));
+                    ipcRenderer.send('relay-account:complete', id, { success: result?.success === true, code: result?.code });
+                }).catch(error => ipcRenderer.send('relay-account:complete', id, { success: false, code: error?.code }));
             };
             ipcRenderer.on('relay-account:connect', listener);
             return () => ipcRenderer.removeListener('relay-account:connect', listener);
@@ -274,6 +296,7 @@ contextBridge.exposeInMainWorld('flowCanvas', {
     // 网页图片摘取
     ai: {
         fetchModels: (config) => ipcRenderer.invoke('ai:fetchModels', config),
+        probeSite: (config) => ipcRenderer.invoke('ai:probeSite', config),
         generateText: (request) => ipcRenderer.invoke('ai:generateText', request),
         describeImages: (request) => ipcRenderer.invoke('ai:describeImages', request),
         planImageEdit: (request) => ipcRenderer.invoke('ai:planImageEdit', request),

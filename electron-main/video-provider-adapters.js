@@ -494,7 +494,91 @@ function buildUnifiedVideoEndpoint(endpoint) {
     }
 }
 
+function isEnterpriseSub2ApiEndpoint(endpoint) {
+    try {
+        return new URL(String(endpoint || '').trim()).hostname.toLowerCase() === 'vids.ravenhash.org';
+    } catch {
+        return false;
+    }
+}
+
+function buildEnterpriseSub2ApiVideoBody({
+    model,
+    prompt,
+    duration,
+    aspectRatio,
+    resolution,
+    modelConfigEntry,
+    referenceImages = [],
+    referenceVideos = [],
+    referenceAudios = []
+} = {}) {
+    const modelId = String(model || '').trim();
+    if (!modelId) throw new Error('企业站视频模型名称不能为空');
+    const promptValue = String(prompt || '').trim();
+    if (!promptValue) throw new Error('视频提示词不能为空');
+
+    const durationOpt = modelConfigEntry?.options?.duration;
+    const minDuration = Number.isInteger(durationOpt?.min) ? durationOpt.min : 4;
+    const maxDuration = Number.isInteger(durationOpt?.max) ? durationOpt.max : 30;
+    const defaultDuration = Number.isInteger(durationOpt?.default) ? durationOpt.default : Math.min(maxDuration, Math.max(minDuration, 5));
+    const durationValue = duration === undefined || duration === null || duration === '' ? defaultDuration : Number(duration);
+    if (!Number.isInteger(durationValue) || durationValue < minDuration || durationValue > maxDuration) {
+        throw new Error(`${modelId} 时长仅支持 ${minDuration} 到 ${maxDuration} 秒的整数`);
+    }
+
+    const resOpt = modelConfigEntry?.options?.resolutionTier;
+    const fixedRes = resOpt?.type === 'fixed' && typeof resOpt.value === 'string' ? resOpt.value.toLowerCase() : '';
+    const allowedRes = resOpt?.type === 'enum' && Array.isArray(resOpt.values)
+        ? resOpt.values.map(v => String(v).toLowerCase())
+        : (fixedRes ? [fixedRes] : ['480p', '720p', '1080p']);
+    const resolutionValue = String(resolution || fixedRes || resOpt?.default || '720p').trim().toLowerCase();
+    if (allowedRes.length && !allowedRes.includes(resolutionValue)) {
+        throw new Error(`${modelId} 仅支持分辨率 ${allowedRes.join(' / ')}`);
+    }
+
+    const ratioValue = aspectRatio == null ? '' : String(aspectRatio).trim();
+    const allowedRatios = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
+    if (ratioValue && ratioValue !== 'adaptive' && !allowedRatios.includes(ratioValue)) {
+        throw new Error(`${modelId} 不支持画幅比例 ${ratioValue}`);
+    }
+
+    const toUrls = values => (Array.isArray(values) ? values : [])
+        .map(v => String(typeof v === 'string' ? v : v?.url || '').trim())
+        .filter(Boolean);
+    const images = toUrls(referenceImages);
+    const videos = toUrls(referenceVideos);
+    const audios = toUrls(referenceAudios);
+
+    const caps = modelConfigEntry?.capabilities || {};
+    const maxImg = caps.referenceImages?.supported === false ? 0 : (Number.isInteger(caps.referenceImages?.max) ? caps.referenceImages.max : 30);
+    const maxVid = caps.referenceVideos?.supported === false ? 0 : (Number.isInteger(caps.referenceVideos?.max) ? caps.referenceVideos.max : 10);
+    const maxAud = caps.referenceAudios?.supported === false ? 0 : (Number.isInteger(caps.referenceAudios?.max) ? caps.referenceAudios.max : 10);
+    if (images.length > maxImg) throw new Error(`${modelId} 最多支持 ${maxImg} 张参考图片`);
+    if (videos.length > maxVid) throw new Error(maxVid === 0 ? `${modelId} 不支持参考视频` : `${modelId} 最多支持 ${maxVid} 个参考视频`);
+    if (audios.length > maxAud) throw new Error(maxAud === 0 ? `${modelId} 不支持参考音频` : `${modelId} 最多支持 ${maxAud} 段参考音频`);
+
+    const body = {
+        model: modelId,
+        prompt: promptValue,
+        resolution: resolutionValue,
+        duration: durationValue,
+        seconds: durationValue
+    };
+    if (ratioValue && ratioValue !== 'adaptive') {
+        body.aspect_ratio = ratioValue;
+        body.ratio = ratioValue;
+    }
+    if (images.length > 0) body.image_urls = images;
+    if (videos.length > 0) body.video_urls = videos;
+    if (audios.length > 0) body.audio_urls = audios;
+    return body;
+}
+
 function buildVideoGenerationEndpoint(endpoint, model) {
+    if (isEnterpriseSub2ApiEndpoint(endpoint)) {
+        return buildUnifiedVideoEndpoint(endpoint);
+    }
     if (String(model || '').trim() === 'b_seedance_v2.0') {
         try {
             if (new URL(String(endpoint || '').trim()).origin === 'https://ai.ravenhash.org') return buildUnifiedVideoEndpoint(endpoint);
@@ -724,6 +808,7 @@ function isMiniMaxH3UnavailableResponse(statusCode, responseText = '') {
 
 module.exports = {
     assertZhuboVideoReferenceFile,
+    buildEnterpriseSub2ApiVideoBody,
     buildMiniMaxH3RequestBody,
     buildMiniMaxH3TaskEndpoint,
     buildOpenAiVideoEndpoint,
@@ -737,6 +822,7 @@ module.exports = {
     getVideoTaskStatus,
     getZhuboVideoModelSpec,
     getHmSeedance20Spec,
+    isEnterpriseSub2ApiEndpoint,
     isMiniMaxH3Model,
     isMiniMaxH3NativeEndpoint,
     isMiniMaxH3PerSecondEndpoint,

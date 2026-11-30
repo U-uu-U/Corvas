@@ -227,7 +227,11 @@ function copiesToSync() {
         { source: SCHEMA_PATH, target: SERVER_SCHEMA_PATH, label: 'configserver schema' },
         { source: path.join(root, 'shared/model-parameter-rules.cjs'), target: path.join(root, 'configserver/lib/model-parameter-rules.cjs'), label: 'configserver parameter rules' },
           { source: path.join(root, 'shared/error-report-contract.cjs'), target: path.join(root, 'configserver/lib/error-report-contract.cjs'), label: 'configserver error report contract' },
+          { source: path.join(root, 'shared/generation-health-core.cjs'), target: path.join(root, 'configserver/lib/generation-health-core.cjs'), label: 'configserver generation health core' },
+          { source: path.join(root, 'shared/public-api-error.cjs'), target: path.join(root, 'configserver/lib/public-api-error.cjs'), label: 'configserver public error classification' },
+          { source: path.join(root, 'shared/public-error-detail.cjs'), target: path.join(root, 'configserver/lib/public-error-detail.cjs'), label: 'configserver public error detail' },
           { source: path.join(root, 'shared/customer-error-message.cjs'), target: path.join(root, 'configserver/lib/customer-error-message.cjs'), label: 'configserver customer error sanitizer' },
+          { source: path.join(root, 'shared/site-probe.cjs'), target: path.join(root, 'configserver/lib/site-probe.cjs'), label: 'configserver site probe' },
         { source: JSON_PATH, target: SERVER_SEED_PATH, label: 'configserver 种子配置' }
     ];
 }

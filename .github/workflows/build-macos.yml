@@ -22,7 +22,7 @@ jobs:
   build:
     if: ${{ !inputs.publish_run_id }}
     name: macOS universal
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_MIRROR: "https://github.com/electron/electron/releases/download/"
@@ -51,6 +51,8 @@ jobs:
         run: node -e "if ('v' + require('./package.json').version !== process.env.RELEASE_TAG) process.exit(1)"
       - name: Install dependencies
         run: npm ci --include=optional
+      - name: Lint
+        run: npm run lint -- --max-warnings 0
       - name: Build renderer
         run: npm run build
       - name: Test shared runtime and project isolation

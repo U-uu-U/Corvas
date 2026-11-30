@@ -49,10 +49,13 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
         assert.equal(await page.locator('#creationModePicker').count(), 0);
         assert.equal(await page.locator('#corvasAppLauncher #agentSettingsBtn').count(), 1);
         await page.locator('#agentToggleBtn').hover();
+        await settings.evaluate(el => el.focus());
         await settings.click();
         await page.waitForFunction(() => document.body.classList.contains('settings-mode') && document.body.classList.contains('agent-open'));
         assert.equal(await settings.getAttribute('aria-expanded'), 'true');
+        await page.waitForTimeout(350);
         await page.locator('#agentToggleBtn').hover();
+        await settings.evaluate(el => el.focus());
         await settings.click();
         await page.waitForFunction(() => !document.body.classList.contains('agent-open'));
         await page.locator('#agentToggleBtn').click();
@@ -67,7 +70,14 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
         await page.keyboard.press('Home');
         await page.keyboard.press('ArrowLeft');
         assert.equal(await handle.getAttribute('aria-valuenow'), '444');
-        await page.waitForTimeout(250);
+        await page.waitForFunction(() => {
+            const h = document.querySelector('#agentSidebarResizeHandle');
+            const wrapper = document.querySelector('#agentSidebarWrapper');
+            const panel = document.querySelector('#agentSidebar');
+            const expected = Number(h.getAttribute('aria-valuenow'));
+            return Math.abs(wrapper.getBoundingClientRect().width - expected) < 1
+                && [wrapper, panel].every(el => el.getAnimations().every(a => a.playState !== 'running'));
+        });
         const box = await handle.boundingBox();
         const pointer = { x: box.x + box.width - 2, y: box.y + box.height / 2 };
         const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, pointer);
@@ -78,7 +88,9 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
         await page.mouse.move(pointer.x - 80, pointer.y, { steps: 8 });
         await page.mouse.up();
         const width = Number(await handle.getAttribute('aria-valuenow'));
-        assert.ok(width >= 520 && width <= 528, `Unexpected resized width: ${width}`);
+        const maxWidth = Number(await handle.getAttribute('aria-valuemax'));
+        const expectedWidth = Math.min(524, maxWidth);
+        assert.ok(Math.abs(width - expectedWidth) <= 4, `Unexpected resized width: ${width} (max ${maxWidth})`);
         assert.equal(await page.evaluate(() => document.body.classList.contains('agent-sidebar-resizing')), false);
         await page.locator('#agentSidebarCloseBtn').click();
         await page.waitForFunction(() => !document.body.classList.contains('agent-open'));

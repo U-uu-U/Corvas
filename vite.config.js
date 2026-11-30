@@ -4,7 +4,7 @@ import { dirname, resolve } from 'path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const srcRoot = resolve(__dirname, 'src');
-const sharedClientModules = new Set(['public-api-error', 'error-redaction', 'public-error-detail', 'customer-error-message', 'model-parameter-rules', 'sd2-fast-validation', 'error-report-contract', 'relay-sites', 'board-media-policy', 'nano-banana']
+const sharedClientModules = new Set(['edition-profile', 'public-api-error', 'error-redaction', 'public-error-detail', 'customer-error-message', 'model-parameter-rules', 'sd2-fast-validation', 'error-report-contract', 'relay-sites', 'board-media-policy', 'nano-banana', 'application-catalog', 'workflow-graph']
     .map(name => normalizePath(resolve(__dirname, `shared/${name}.cjs`))));
 
 export default defineConfig({
@@ -16,6 +16,9 @@ export default defineConfig({
         enforce: 'pre',
         transform(code, id) {
             if (!sharedClientModules.has(normalizePath(id.split('?')[0]))) return null;
+            if (code.includes("require('./edition-profile.cjs')")) {
+                code = `import editionProfile from './edition-profile.cjs';\n${code.replace("require('./edition-profile.cjs')", 'editionProfile')}`;
+            }
             if (code.includes("require('./public-error-detail.cjs')")) {
                 code = `import publicErrorDetail from './public-error-detail.cjs';\n${code.replace("require('./public-error-detail.cjs')", 'publicErrorDetail')}`;
             }
@@ -26,7 +29,7 @@ export default defineConfig({
         }
     }],
     build: {
-        commonjsOptions: { include: [/node_modules/, /shared[\\/](?:public-api-error|error-redaction|public-error-detail|customer-error-message|model-parameter-rules|sd2-fast-validation|error-report-contract|relay-sites|board-media-policy|nano-banana)\.cjs$/] },
+        commonjsOptions: { include: [/node_modules/, /shared[\\/](?:edition-profile|public-api-error|error-redaction|public-error-detail|customer-error-message|model-parameter-rules|sd2-fast-validation|error-report-contract|relay-sites|board-media-policy|nano-banana|application-catalog|workflow-graph)\.cjs$/] },
         outDir: resolve(__dirname, 'dist'),
         emptyOutDir: true,
         rollupOptions: {
@@ -43,6 +46,7 @@ export default defineConfig({
     server: {
         host: '127.0.0.1',
         port: 15321,
-        strictPort: true
+        strictPort: true,
+        fs: { allow: [srcRoot, resolve(__dirname, 'shared'), resolve(__dirname, 'node_modules'), resolve(__dirname, 'electron-main/assets')] }
     }
 });

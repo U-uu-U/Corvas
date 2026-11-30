@@ -2,17 +2,27 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
+import urllib.parse
 import urllib.request
 import zipfile
 
+ASSET_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.(?:exe|dmg)$')
 payload = json.load(sys.stdin)
 root = Path(payload['stage']).resolve()
 if root.parent != Path('/var/lib/corvas-releases/releases') or not root.name.startswith('.incoming-'):
     raise ValueError('Invalid staging directory')
-expected = {asset['name']: asset for asset in payload['assets']}
+expected = {}
+for asset in payload['assets']:
+    name = asset['name']
+    if not ASSET_NAME.fullmatch(name) or (root / name).resolve().parent != root:
+        raise ValueError(f'Invalid asset name: {name}')
+    expected[name] = asset
 for number, source in enumerate(payload['sources']):
+    if urllib.parse.urlsplit(source['url']).scheme != 'https':
+        raise ValueError('Artifact source URL must use HTTPS')
     archive = root / ('source-' + str(number))
     hasher = hashlib.sha256()
     with urllib.request.urlopen(source['url'], timeout=90) as response, archive.open('wb') as output:

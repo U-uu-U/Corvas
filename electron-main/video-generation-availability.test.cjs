@@ -27,6 +27,9 @@ test('paused channels reject new submissions but retain HM task recovery', async
     const models = [
         ['https://art.ravenhash.org/v1', 'seedance_v2.5-101010'],
         ['https://art.ravenhash.org/v1', 'seedance_v2.5-301010'],
+        ['https://art.ravenhash.org/v1', 'sd2.5'],
+        ['https://art.ravenhash.org/v1', 'minimax-h3'],
+        ['https://art.ravenhash.org/v1', 'a-new-model'],
         ['https://zcbservice.aizfw.cn/kyyReactApiServer/v2/model-center/tasks', 'sd_2.5_discount_v1']
     ];
     for (const [endpoint, model] of models) {
@@ -93,15 +96,15 @@ test('StarFrame accepts new submissions on its real host and recovers without re
 test('pause policy is scoped to the configured host and exact model', async () => {
     const { isVideoGenerationAvailable } = await import('../shared/video-generation-availability.mjs');
     for (const provider of [
-        { endpoint: 'https://art.ravenhash.org', model: 'seedance-2.5-pro' },
-        { endpoint: 'https://art.ravenhash.org', model: 'sd2.5' },
+        { endpoint: 'https://ai.ravenhash.org', model: 'seedance-2.5-pro' },
+        { endpoint: 'https://ai.ravenhash.org', model: 'sd2.5' },
         { endpoint: 'https://api.xzapi.vip/v1', model: 'ch0107-sd-2.5-720p' },
         { endpoint: 'https://other.test', model: 'seedance_v2.5-101010' },
         { endpoint: 'https://api.xzapi.vip.example', model: 'ch0107-sd-2.5-720p' }
     ]) assert.equal(isVideoGenerationAvailable(provider), true);
 });
 
-test('Agent lists restored StarFrame, hides other paused models and resolves saved task bindings', async () => {
+test('Agent lists active StarFrame and cannot plan a new task using a retired art binding', async () => {
     const { AgentGeneration } = await import('./agent-generation.mjs');
     const provider = { id: 'relay', endpoint: 'https://art.ravenhash.org/v1', apiKey: 'fixture-only',
         capability: 'video', models: ['seedance_v2.5-101010', 'seedance_v2.5-301010', 'sd2.5', 'seedance-2.5-pro'] };
@@ -110,10 +113,10 @@ test('Agent lists restored StarFrame, hides other paused models and resolves sav
     const globalaiopc = { id: 'globalaiopc', endpoint: 'https://zcbservice.aizfw.cn/kyyReactApiServer',
         apiKey: 'fixture-only', capability: 'video', model: 'sd_2.5_discount_v1' };
     const agent = new AgentGeneration({ loadConfig: () => ({ providers: [provider, starframe, globalaiopc] }) });
-    assert.deepEqual(agent.listModels().map(m => m.model), ['sd2.5', 'seedance-2.5-pro', starframe.model]);
+    assert.deepEqual(agent.listModels().map(m => m.model), [starframe.model]);
     assert.equal(agent.resolveProvider({ providerId: starframe.id, model: starframe.model }, 'video').id, starframe.id);
-    assert.equal(agent.resolveProvider({ providerId: 'relay', model: 'seedance_v2.5-101010' }, 'video').model, 'seedance_v2.5-101010');
+    assert.throws(() => agent.resolveProvider({ providerId: 'relay', model: 'seedance_v2.5-101010' }, 'video'), { code: 'PROVIDER_REQUIRED' });
     agent.board = { readProject: () => ({ items: [{ id: 'node', kind: 'op', nodeType: 'video',
         config: { providerId: 'relay', model: 'seedance_v2.5-101010', prompt: 'fixture' } }], connections: [] }) };
-    assert.throws(() => agent.prepare({ projectId: 'fixture', source: {} }, { nodeIds: ['node'] }), { code: 'VIDEO_MODEL_PAUSED' });
+    assert.throws(() => agent.prepare({ projectId: 'fixture', source: {} }, { nodeIds: ['node'] }), { code: 'PROVIDER_REQUIRED' });
 });

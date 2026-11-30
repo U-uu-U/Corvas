@@ -21,7 +21,11 @@ const sourceFiles = [
     'shared/schemas/model-config.schema.json',
     'shared/model-parameter-rules.cjs',
     'shared/error-report-contract.cjs',
-    'shared/customer-error-message.cjs'
+    'shared/generation-health-core.cjs',
+    'shared/public-api-error.cjs',
+    'shared/public-error-detail.cjs',
+    'shared/customer-error-message.cjs',
+    'shared/site-probe.cjs'
 ];
 const generatedFiles = [
     'src/model-config-default.js',
@@ -29,7 +33,11 @@ const generatedFiles = [
     'configserver/schema/model-config.schema.json',
     'configserver/lib/model-parameter-rules.cjs',
     'configserver/lib/error-report-contract.cjs',
-    'configserver/lib/customer-error-message.cjs'
+    'configserver/lib/generation-health-core.cjs',
+    'configserver/lib/public-api-error.cjs',
+    'configserver/lib/public-error-detail.cjs',
+    'configserver/lib/customer-error-message.cjs',
+    'configserver/lib/site-probe.cjs'
 ];
 
 function syncFixture(t, sourceEol = '\n', targetEol = '\n') {
@@ -134,6 +142,17 @@ test('schema 会拒绝结构性错误的 CONFIG', () => {
     assert.equal(validate({ schemaVersion: 1, models: [{ id: 'a', kind: 'video', match: { model: ['x'] }, options: { duration: { type: 'range' } } }] }), false, 'range 缺 min/max');
     // 额外字段必须放行，保证服务端可以先加字段而不被旧客户端拒绝
     assert.equal(validate({ schemaVersion: 1, models: [{ id: 'a', kind: 'video', match: { model: ['x'] } }], futureField: { anything: true } }), true);
+});
+
+test('per-host catalog scopes validate independently while the legacy scope stays readable', () => {
+    const Ajv = require('ajv');
+    const validate = new Ajv({ allErrors: true }).compile(JSON.parse(fs.readFileSync(SCHEMA_PATH, 'utf8')));
+    const config = { schemaVersion: 1, models: [], catalogScope: { hosts: ['art.ravenhash.org'], kinds: ['video'] },
+        catalogScopes: [{ hosts: ['art.ravenhash.org'], kinds: ['video'] }, { hosts: ['ai.ravenhash.org'], kinds: ['image', 'video', 'text'] }] };
+    assert.equal(validate(config), true, JSON.stringify(validate.errors));
+    for (const catalogScopes of [[], [{ hosts: ['ai.ravenhash.org'], kinds: ['audio'] }], [{ hosts: ['https://ai.ravenhash.org'], kinds: ['text'] }]]) {
+        assert.equal(validate({ ...config, catalogScopes }), false);
+    }
 });
 
 test('src/model-config-default.js 与 JSON 完全一致（renderer 打包用的那份）', async () => {

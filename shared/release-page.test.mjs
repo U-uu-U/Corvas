@@ -91,3 +91,18 @@ test('legacy manifest without SHA512 remains downloadable but cannot provide an 
     assert.equal((await fetch(f.url + '/corvas/releases/1.6.0-beta.13/beta.yml')).status, 503);
     assert.equal((await fetch(f.url + '/corvas/releases/1.6.0-beta.13/' + assets[0].name)).status, 200);
 });
+
+test('fresh release service without current.json serves landing page, health, and empty updates list cleanly', async t => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'corvas-release-empty-'));
+    const server = createReleaseServer({ dataDir });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await fs.rm(dataDir, { recursive: true, force: true }); });
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const health = await (await fetch(base + '/corvas/health')).json();
+    assert.deepEqual(health, { ok: true, version: null });
+    const updates = await (await fetch(base + '/corvas/api/updates')).json();
+    assert.deepEqual(updates, { schemaVersion: 1, releases: [] });
+    const page = await fetch(base + '/corvas');
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Corvas 企业版画布/);
+});

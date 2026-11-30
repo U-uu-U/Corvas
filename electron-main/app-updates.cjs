@@ -3,14 +3,14 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const semver = require('semver');
 
-const UPDATE_ORIGINS = Object.freeze(['https://cart.ravenhash.org', 'https://art.ravenhash.org']);
+const { DEFAULT_UPDATE_ORIGINS: UPDATE_ORIGINS } = require('../shared/edition-profile.cjs');
 const MAX_ASSET_BYTES = 1024 * 1024 * 1024;
 const SHA512 = /^[A-Za-z0-9+/]{86}==$/;
 const updateError = (code, message, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 
 function updateChannel(version) { return String(semver.prerelease(version)?.[0] || 'latest'); }
-function selectRelease(releases, currentVersion, platform, portable = false, origin = UPDATE_ORIGINS[0]) {
-    if (!UPDATE_ORIGINS.includes(origin)) throw updateError('UPDATE_SOURCE_INVALID', 'Untrusted update origin');
+function selectRelease(releases, currentVersion, platform, portable = false, origin = UPDATE_ORIGINS[0], allowedOrigins = UPDATE_ORIGINS) {
+    if (!allowedOrigins.includes(origin)) throw updateError('UPDATE_SOURCE_INVALID', 'Untrusted update origin');
     if (!Array.isArray(releases) || !semver.valid(currentVersion)) return null;
     const candidates = releases.flatMap(release => {
         const version = semver.valid(release?.version);
@@ -77,11 +77,11 @@ function validateNativeUpdateInfo(info, asset) {
     }
 }
 
-async function downloadVerifiedAsset({ asset, directory, fetchImpl, signal, onProgress }) {
+async function downloadVerifiedAsset({ asset, directory, fetchImpl, signal, onProgress, allowedOrigins = UPDATE_ORIGINS }) {
     let url = asset.url, response;
     for (let redirects = 0; redirects <= 5; redirects++) {
         const parsed = new URL(url);
-        if (!UPDATE_ORIGINS.includes(parsed.origin) || parsed.username || parsed.password || parsed.search || parsed.hash
+        if (!allowedOrigins.includes(parsed.origin) || parsed.username || parsed.password || parsed.search || parsed.hash
             || parsed.pathname !== `/corvas/releases/${asset.version}/${asset.name}`) throw updateError('UPDATE_SOURCE_INVALID', 'Untrusted update location');
         response = await fetchImpl(url, { redirect: 'manual', credentials: 'omit', signal });
         if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -112,8 +112,13 @@ async function downloadVerifiedAsset({ asset, directory, fetchImpl, signal, onPr
     }
 }
 
+function originLabel(origin) {
+    try { return new URL(origin).hostname.split('.')[0] || 'unknown'; } catch { return 'unknown'; }
+}
+
 function createAppUpdates({ currentVersion, platform, packaged, portable = false, directory, fetchImpl,
-    updaterFactory, prepareInstall = async () => {}, openInstaller = async () => {}, onState = () => {}, onDiagnostic = () => {} } = {}) {
+    origins = UPDATE_ORIGINS, updaterFactory, prepareInstall = async () => {}, openInstaller = async () => {}, onState = () => {}, onDiagnostic = () => {} } = {}) {
+    const allowedOrigins = Array.isArray(origins) && origins.length ? origins : UPDATE_ORIGINS;
     const mode = !packaged ? 'source' : platform === 'win32' && !portable ? 'automatic'
         : platform === 'darwin' || portable ? 'manual' : 'unsupported';
     let state = { phase: 'idle', currentVersion, latestVersion: null, mode, notes: '', percent: 0, error: '' };
@@ -122,7 +127,7 @@ function createAppUpdates({ currentVersion, platform, packaged, portable = false
     const busy = () => ['checking', 'downloading', 'canceling', 'installing'].includes(state.phase);
     const report = (error, stage, origin) => {
         const detail = describeUpdateError(error);
-        onDiagnostic({ stage, source: origin === UPDATE_ORIGINS[0] ? 'cart' : 'art', code: detail.code, httpStatus: detail.status });
+        onDiagnostic({ stage, source: originLabel(origin), code: detail.code, httpStatus: detail.status });
         return detail;
     };
     return {
@@ -132,13 +137,13 @@ function createAppUpdates({ currentVersion, platform, packaged, portable = false
             publish({ phase: 'checking', error: '', errorCode: '' });
             try {
                 asset = null;
-                for (const [index, origin] of UPDATE_ORIGINS.entries()) {
+                for (const [index, origin] of allowedOrigins.entries()) {
                     try {
                         const releases = await fetchReleases(fetchImpl, origin, AbortSignal.timeout(15000));
-                        asset = selectRelease(releases, currentVersion, platform, portable, origin);
+                        asset = selectRelease(releases, currentVersion, platform, portable, origin, allowedOrigins);
                         break;
                     } catch (error) {
-                        if (!report(error, 'check', origin).retryable || index === UPDATE_ORIGINS.length - 1) throw error;
+                        if (!report(error, 'check', origin).retryable || index === allowedOrigins.length - 1) throw error;
                     }
                 }
                 installer = null;
@@ -151,8 +156,8 @@ function createAppUpdates({ currentVersion, platform, packaged, portable = false
             abort = new AbortController();
             try {
                 const progress = value => { if (state.phase === 'downloading') publish({ percent: Math.max(0, Math.min(100, Number(value.percent) || 0)) }); };
-                const origins = [asset.origin, ...UPDATE_ORIGINS.filter(origin => origin !== asset.origin)];
-                for (const [index, origin] of origins.entries()) {
+                const candidateOrigins = [asset.origin, ...allowedOrigins.filter(origin => origin !== asset.origin)];
+                for (const [index, origin] of candidateOrigins.entries()) {
                     try {
                         if (mode === 'automatic') {
                             if (!updater) {
@@ -170,10 +175,10 @@ function createAppUpdates({ currentVersion, platform, packaged, portable = false
                             if (abort.signal.aborted) { cancellation?.cancel(); throw new Error('Canceled'); }
                             validateNativeUpdateInfo(checked?.updateInfo, asset);
                             await updater.downloadUpdate(cancellation);
-                        } else installer = await downloadVerifiedAsset({ asset: { ...asset, url: `${origin}/corvas/releases/${asset.version}/${asset.name}` }, directory, fetchImpl, signal: abort.signal, onProgress: progress });
+                        } else installer = await downloadVerifiedAsset({ asset: { ...asset, url: `${origin}/corvas/releases/${asset.version}/${asset.name}` }, directory, fetchImpl, signal: abort.signal, onProgress: progress, allowedOrigins });
                         break;
                     } catch (error) {
-                        if (abort.signal.aborted || !report(error, 'download', origin).retryable || index === origins.length - 1) throw error;
+                        if (abort.signal.aborted || !report(error, 'download', origin).retryable || index === candidateOrigins.length - 1) throw error;
                         publish({ percent: 0 });
                     }
                 }

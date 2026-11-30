@@ -20,6 +20,9 @@ export default [
             'output/**',
             '.analysis/**',
             '.playwright-cli/**',
+            '.claude/**',
+            '.codex-artifact-build/**',
+            'test-results/**',
             // 上游同步产物（scripts/sync-awesome-prompt-pack.mjs 生成）
             'src/prompt-packs/**'
         ]
@@ -65,12 +68,27 @@ export default [
     // 它有自己的 package.json（"type": "module"），但 flat config 不会去推断，
     // 所以这里显式声明 Node 环境与 ESM，否则 process/console/Buffer/URL 会被误报 no-undef。
     {
-        files: ['configserver/**/*.mjs'],
-        ignores: ['configserver/**/*.test.mjs'],
+        files: ['configserver/**/*.mjs', 'server/**/*.mjs'],
+        ignores: ['configserver/**/*.test.mjs', 'server/**/*.test.mjs'],
         languageOptions: {
             ecmaVersion: 2023,
             sourceType: 'module',
             globals: { ...globals.node }
+        },
+        rules: {
+            'no-redeclare': ['error', { builtinGlobals: false }]
+        }
+    },
+    {
+        files: ['configserver/**/*.cjs', 'server/**/*.{js,cjs}'],
+        ignores: ['configserver/**/*.test.cjs', 'server/**/*.test.{js,cjs}'],
+        languageOptions: {
+            ecmaVersion: 2023,
+            sourceType: 'commonjs',
+            globals: { ...globals.node }
+        },
+        rules: {
+            'no-redeclare': ['error', { builtinGlobals: false }]
         }
     },
 

@@ -12,6 +12,7 @@ class CreativeWebApps {
     constructor({ BrowserWindow, session, Menu, shell }) {
         Object.assign(this, { BrowserWindow, session, Menu, shell });
         this.windows = new Map();
+        this.platforms = new Map();
         this.children = new Set();
     }
 
@@ -26,17 +27,28 @@ class CreativeWebApps {
             : { action: 'deny' });
         web.on('did-create-window', child => {
             this.children.add(child);
-            child.once('closed', () => this.children.delete(child));
+            const closeChild = () => { if (!child.isDestroyed()) child.close(); };
+            child.once('closed', () => {
+                this.children.delete(child);
+                window.removeListener('closed', closeChild);
+            });
             this.protect(child, preferences);
-            window.once('closed', () => { if (!child.isDestroyed()) child.close(); });
+            window.once('closed', closeChild);
         });
     }
 
-    async open(id) {
-        if (!Object.hasOwn(PLATFORMS, id)) throw new Error('未知的网页创作平台');
-        const platform = PLATFORMS[id];
+    async open(id, custom = null) {
+        if (!Object.hasOwn(PLATFORMS, id) && (!/^app-[a-f0-9-]{36}$/.test(id) || !custom || !isWebUrl(custom.url))) throw new Error('未知的网页创作平台');
+        const platform = PLATFORMS[id] || custom;
         const existing = this.windows.get(id);
         if (existing && !existing.isDestroyed()) {
+            const previous = this.platforms.get(id);
+            const changed = previous.url !== platform.url;
+            if (changed) {
+                try { await existing.loadURL(platform.url); }
+                catch { throw new Error(`${platform.name} 网页打开失败，请检查网络后重试`); }
+            }
+            Object.assign(previous, platform);
             if (existing.isMinimized()) existing.restore();
             existing.show(); existing.focus();
             return { platform: id, reused: true };
@@ -46,17 +58,21 @@ class CreativeWebApps {
         const window = new this.BrowserWindow({ width: 1280, height: 880, minWidth: 640, minHeight: 480,
             title: `${platform.name} · Corvas`, show: true, backgroundColor: '#202124', webPreferences: preferences });
         this.windows.set(id, window);
-        window.once('closed', () => { if (this.windows.get(id) === window) this.windows.delete(id); });
+        const current = { ...platform };
+        this.platforms.set(id, current);
+        window.once('closed', () => {
+            if (this.windows.get(id) === window) { this.windows.delete(id); this.platforms.delete(id); }
+        });
         this.protect(window, preferences);
         const web = window.webContents;
-        const reload = () => { void window.loadURL(platform.url).catch(() => {}); };
+        const reload = () => { void window.loadURL(current.url).catch(() => {}); };
         window.setMenu(this.Menu.buildFromTemplate([{ label: platform.name, submenu: [
             { label: '后退', accelerator: 'Alt+Left', click: () => { if (web.canGoBack()) web.goBack(); } },
             { label: '前进', accelerator: 'Alt+Right', click: () => { if (web.canGoForward()) web.goForward(); } },
             { label: '刷新', accelerator: 'CmdOrCtrl+R', click: () => web.reload() },
             { label: '返回创作首页', click: reload },
             { type: 'separator' },
-            { label: '在默认浏览器打开', click: () => { void this.shell.openExternal(platform.url).catch(() => {}); } },
+            { label: '在默认浏览器打开', click: () => { void this.shell.openExternal(current.url).catch(() => {}); } },
             { role: 'close', label: '关闭窗口' }
         ] }]));
         try {
@@ -72,7 +88,7 @@ class CreativeWebApps {
         for (const window of [...this.children, ...this.windows.values()]) {
             if (!window.isDestroyed()) window.destroy();
         }
-        this.children.clear(); this.windows.clear();
+        this.children.clear(); this.windows.clear(); this.platforms.clear();
     }
 }
 

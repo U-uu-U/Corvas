@@ -6,7 +6,7 @@ import { catalogModelCost } from './lib/admin-catalog-model.mjs';
 
 const snapshot = JSON.parse(fs.readFileSync(new URL('./seed/admin-model-costs.json', import.meta.url), 'utf8'));
 const entry = { id: 'starframe.ch0107-sd-2.5-720p', kind: 'video',
-    catalog: { model: 'ch0107-sd-2.5-720p', hosts: ['art.ravenhash.org', 'cart.ravenhash.org', 'api.xzapi.vip'] } };
+    catalog: { model: 'ch0107-sd-2.5-720p', hosts: ['art.ravenhash.org', 'ai.ravenhash.org', 'api.xzapi.vip'] } };
 
 test('costs preserve source, precision, user exchange convention and historical status without becoming sale prices', () => {
     const projected = projectAdminModelCosts(snapshot);

@@ -10,7 +10,14 @@ const { createErrorAnalysisClient } = require('./error-analysis-client.cjs');
 
 function installDiagnostics({ getWindow, getTasks, getSecrets, getConfigStatus }) {
     const analysis = createErrorAnalysisClient({ fetchImpl: (...args) => net.fetch(...args) });
-    ipcMain.handle('diagnostics:error-analysis', (_event, token) => analysis.get(token));
+    const isMainFrameSender = event => {
+        const window = getWindow?.();
+        return Boolean(window && !window.isDestroyed?.() && event?.sender === window.webContents && event.senderFrame === window.webContents.mainFrame);
+    };
+    ipcMain.handle('diagnostics:error-analysis', (event, token) => {
+        if (!isMainFrameSender(event)) throw new Error('拒绝非主窗口诊断请求');
+        return analysis.get(token);
+    });
     const knownSecrets = new Set();
     const remember = value => {
         if (typeof value !== 'string' || value.length < 4) return;
@@ -32,9 +39,19 @@ function installDiagnostics({ getWindow, getTasks, getSecrets, getConfigStatus }
     process.on('unhandledRejection', error => { log.record('error', 'main.unhandledRejection', error); log.flush(); });
     app.on('before-quit', () => { log.record('info', 'app.quit'); log.flush(); });
     app.on('will-quit', () => log.flush());
+    const isInternalWebContents = web => {
+        try {
+            const url = web.getURL?.() || '';
+            return !url || /^(?:file:|about:blank|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/)/i.test(url);
+        } catch {
+            return false;
+        }
+    };
     app.on('web-contents-created', (_event, web) => {
         web.on('console-message', (_e, level, message, line, source) => {
-            if (level >= 2) log.record(level === 2 ? 'warn' : 'error', 'renderer.console', { webContentsId: web.id, message, line, source });
+            if (level >= 2 && isInternalWebContents(web)) {
+                log.record(level === 2 ? 'warn' : 'error', 'renderer.console', { webContentsId: web.id, message, line, source });
+            }
         });
         web.on('render-process-gone', (_e, details) => { log.record('error', 'renderer.gone', { webContentsId: web.id, ...details }); log.flush(); });
         web.on('unresponsive', () => log.record('error', 'renderer.unresponsive', { webContentsId: web.id }));

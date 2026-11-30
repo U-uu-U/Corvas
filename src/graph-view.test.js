@@ -20,6 +20,52 @@ test('viewportFixedScale: 缩放补偿受上限约束，放大时保持屏幕尺
     assert.equal(viewportFixedScale(2, 2), 1);
 });
 
+test('refreshPortTheme updates existing port colors and preserves hover emphasis', t => {
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const previousGetComputedStyle = Object.getOwnPropertyDescriptor(globalThis, 'getComputedStyle');
+    const colors = new Map([
+        ['--canvas-port-bg', '#ffffff'],
+        ['--canvas-port-border', '#aaaab5'],
+        ['--canvas-node-muted', '#555963'],
+        ['--canvas-node-text', '#17171c']
+    ]);
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: {} } });
+    Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true, value: () => ({
+        getPropertyValue: name => colors.get(name) || ''
+    }) });
+    t.after(() => {
+        if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+        else delete globalThis.document;
+        if (previousGetComputedStyle) Object.defineProperty(globalThis, 'getComputedStyle', previousGetComputedStyle);
+        else delete globalThis.getComputedStyle;
+    });
+
+    const value = initial => function (next) { if (next !== undefined) initial = next; return initial; };
+    const entry = {
+        port: { dataType: 'image' },
+        hovered: false,
+        body: { fill: value('dark-bg'), stroke: value('dark-border') },
+        horizontal: { stroke: value('dark-muted') },
+        vertical: { stroke: value('dark-muted') }
+    };
+    const view = Object.assign(Object.create(GraphView.prototype), {
+        portShapes: new Map([['media', [entry]]]),
+        portLayer: { batchDraw() {} }
+    });
+
+    view.refreshPortTheme();
+    assert.equal(entry.body.fill(), '#ffffff');
+    assert.equal(entry.body.stroke(), '#aaaab5');
+    assert.equal(entry.horizontal.stroke(), '#555963');
+    assert.equal(entry.vertical.stroke(), '#555963');
+
+    entry.hovered = true;
+    view.refreshPortTheme();
+    assert.equal(entry.body.stroke(), '#c4b5fd');
+    assert.equal(entry.horizontal.stroke(), '#17171c');
+    assert.equal(entry.vertical.stroke(), '#17171c');
+});
+
 test('getCompatibleNodeOptions: 文本输出只列出可接收文本的节点', () => {
     const options = getCompatibleNodeOptions({
         side: 'out',

@@ -112,6 +112,8 @@ test('customer detail and private redaction audit persist, with authenticated re
     assert.equal(review.json.records.length, 1);
     assert.equal(review.json.records[0].requestId, opaque.headers['x-request-id']);
     assert.doesNotMatch(review.text, /opaque internal response/);
+    const opaqueDetail = await f.admin(opaque.headers['x-request-id']);
+    assert.match(opaqueDetail.json.record.analysisInput, /opaque internal response/);
 });
 
 test('unclassified failures get opaque AI receipts and only sanitized analysis input is stored', async t => {

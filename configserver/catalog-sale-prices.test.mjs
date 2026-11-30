@@ -10,7 +10,7 @@ import { hashPassword } from './lib/auth.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ART = 'art.ravenhash.org';
-const CART = 'cart.ravenhash.org';
+const CART = 'ai.ravenhash.org';
 const CHECKED_AT = '2026-09-24T03:00:00.000Z';
 const UNKNOWN_UPDATED_AT = '1970-01-01T00:00:00.000Z';
 const SILENT = { log() {}, warn() {}, error() {} };
@@ -105,24 +105,24 @@ test('/config refreshes prices and ETag without publishing or changing stored/ad
         fs.writeFileSync(path.join(dataDir, 'admin-model-costs.json'), '{"secret":"cost-file-secret"}');
         const current = server.store.current();
         const names = server.store.listNames();
-        const first = await fetch(`${server.url}/config`);
+        const first = await fetch(`${server.url}/config?capabilities=relay-ai`);
         const firstEtag = first.headers.get('etag');
         const firstText = await first.text();
         assert.equal(first.status, 200);
         assert.doesNotMatch(firstText, /secret|root-cost|model-cost|credentials|token|raw/);
         assert.deepEqual(JSON.parse(firstText).models[0].salePrices.map(price => price.prices[0].amount), [1, 2]);
-        assert.equal((await fetch(`${server.url}/config`, { headers: { 'if-none-match': firstEtag } })).status, 304);
+        assert.equal((await fetch(`${server.url}/config?capabilities=relay-ai`, { headers: { 'if-none-match': firstEtag } })).status, 304);
 
         snapshot.sites[1].models[0].prices[0].amount = 5.72;
         fs.writeFileSync(file, JSON.stringify(snapshot));
-        const changed = await fetch(`${server.url}/config`, { headers: { 'if-none-match': firstEtag } });
+        const changed = await fetch(`${server.url}/config?capabilities=relay-ai`, { headers: { 'if-none-match': firstEtag } });
         assert.equal(changed.status, 200);
         assert.notEqual(changed.headers.get('etag'), firstEtag);
         const changedText = await changed.text();
         const payload = JSON.parse(changedText);
         assert.equal(payload.revision, current.config.revision);
         assert.equal(payload.models[0].salePrices[1].prices[0].amount, 5.72);
-        const preview = await fetch(`${server.url}/config/preview`);
+        const preview = await fetch(`${server.url}/config/preview?capabilities=relay-ai`);
         assert.equal(preview.headers.get('etag'), changed.headers.get('etag'));
         assert.equal(await preview.text(), changedText);
         assert.deepEqual(server.store.listNames(), names);
@@ -139,7 +139,7 @@ test('/config fails closed for malformed snapshots, without falling back to seed
         invalidSnapshot.sites[0].models[0].prices[0].amount = -1;
         for (const content of ['{broken', 'null', JSON.stringify(invalidSnapshot)]) {
             fs.writeFileSync(path.join(dataDir, 'admin-model-prices.json'), content);
-            const response = await fetch(`${server.url}/config`);
+            const response = await fetch(`${server.url}/config?capabilities=relay-ai`);
             assert.equal(response.status, 200);
             const prices = (await response.json()).models[0].salePrices;
             assert.ok(prices.every(price => price.status === 'unknown' && price.prices.length === 0));
@@ -156,7 +156,7 @@ test('/config stays available with unknown prices when snapshot files are missin
     });
     const { server, cleanup } = await startServer();
     try {
-        const response = await fetch(`${server.url}/config`);
+        const response = await fetch(`${server.url}/config?capabilities=relay-ai`);
         assert.equal(response.status, 200);
         const text = await response.text();
         assert.doesNotMatch(text, /private path/);

@@ -6,11 +6,12 @@ export function initAdminBalances(document) {
     const button = document.getElementById('refreshBalancesBtn');
     if (!rows) return;
     let busy = false;
+    const BASE = document.documentElement?.dataset?.configBase || '';
     const csrf = document.querySelector('#configForm input[name="csrf"]').value;
     const cell = (row, text = '') => { const td = document.createElement('td'); td.textContent = text; row.append(td); return td; };
     const time = value => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '尚未查询';
     async function request(url, body) {
-        const response = await window.fetch(url, { credentials: 'same-origin', cache: 'no-store',
+        const response = await window.fetch(`${BASE}${url}`, { credentials: 'same-origin', cache: 'no-store',
             ...(body ? { method: 'POST', headers: { Accept: 'application/json', 'content-type': 'application/json', 'x-csrf-token': csrf }, body: JSON.stringify(body) }
                 : { headers: { Accept: 'application/json' } }) });
         if (response.status === 401) throw new Error('登录已过期，请重新登录');

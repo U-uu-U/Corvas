@@ -25,6 +25,11 @@ def main():
     if args.reader_only and args.site == 'config':
         parser.error('--reader-only requires art or cart')
     host, port, node = TARGETS[args.site]
+    if args.site == 'config':
+        host = os.getenv('CONFIG_SSH_HOST', host)
+        port = int(os.getenv('CONFIG_SSH_PORT', str(port)))
+    if host in ('154.12.57.46', '154.12.57.162') and os.getenv('ALLOW_RETIRED_HOST') != '1':
+        raise RuntimeError(f'Refusing retired host {host}; set CONFIG_SSH_HOST or ALLOW_RETIRED_HOST=1 to override')
     client = paramiko.SSHClient()
     client.load_system_host_keys()
     client.load_host_keys(os.path.expanduser('~/.ssh/known_hosts'))
@@ -59,6 +64,9 @@ def main():
             if args.code_only and name == 'gateway.cjs':
                 continue
             relative = 'server/relay-error-gateway/' + name
+            files.append((ROOT / relative, base + relative))
+        if not args.reader_only:
+            relative = 'shared/generation-health-core.cjs'
             files.append((ROOT / relative, base + relative))
         if not args.code_only and not args.reader_only and (not args.caddy_file or not args.caddy_file.is_file()):
             raise ValueError('Reviewed local Caddyfile required')

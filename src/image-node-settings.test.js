@@ -49,6 +49,15 @@ test('generated canvas size inherits the first reference display size', () => {
     }), { width: 246, height: 328 });
 });
 
+test('finished image dimensions override a differently shaped placeholder without using output pixel size', () => {
+    const referenceSize = { width: 211, height: 264 };
+    assert.deepEqual(resolveGenerationDisplaySize({ referenceSize, ratio: '4:5', size: '1024x1280',
+        resultSize: { width: 3840, height: 2160 } }), { width: 264, height: 148.5 });
+    assert.deepEqual(resolveGenerationDisplaySize({ referenceSize: { width: 480, height: 270 },
+        resultSize: { pixelWidth: 1200, pixelHeight: 2400, width: 480, height: 270 } }), { width: 240, height: 480 });
+    assert.deepEqual(resolveGenerationDisplaySize({ referenceSize, resultSize: { width: 0, height: 2160 } }), referenceSize);
+});
+
 test('generated canvas size uses a compact display edge instead of output pixels', () => {
     assert.deepEqual(
         resolveGenerationDisplaySize({ kind: 'image', size: '4096x2048' }),

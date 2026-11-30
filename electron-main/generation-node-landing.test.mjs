@@ -63,6 +63,21 @@ test('converting a generated image preserves the user display name without chang
     assert.equal(result.sourceNode.filePath, '/one.png');
 });
 
+test('offscreen image replacement and following batch images retain each output aspect ratio', async () => {
+    const h = setup({ active: 'other' });
+    const first = await h.bridge.landGenerationResult({ ...h.request, output: imageOutput('/wide.png', {
+        _resultItem: { pixelWidth: 3840, pixelHeight: 2160 }
+    }) });
+    assert.equal(first.sourceNode.width, 400);
+    assert.equal(first.sourceNode.height, 225);
+    const second = await h.bridge.landGenerationResult({ ...h.request, expectedNode: first.sourceNode, operationId: 'run-1:1',
+        output: imageOutput('/tall.png', { _resultItem: { pixelWidth: 1200, pixelHeight: 2400 } }) });
+    const node = h.board.readProject('original').items.find(item => item.id === second.resultNodeId);
+    assert.equal(node.width, 200);
+    assert.equal(node.height, 400);
+    assert.equal(h.board.readProject('other').items[0].config.prompt, 'other project');
+});
+
 for (const kind of ['image', 'video']) {
     test(`${kind} node landing and direct stack application produce the same result state`, async () => {
         const h = setup({ kind, active: 'other' });

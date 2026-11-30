@@ -1,6 +1,6 @@
 # CONFIG 快捷开关
 
-适用于本项目 CONFIG 模型/分组的启用和停用，不控制 art/cart 两站后台数据库。2026-09-24 起源码版与安装版共用一份现行 CONFIG；`preview` 参数和 `/config/preview` 仅保留为兼容别名，和默认 `stable` 相同。不要把“已关闭 CONFIG 模型”说成“两站渠道已下架”。
+适用于本项目 CONFIG 模型/分组的启用和停用，不控制 art/ai 中转站后台数据库。2026-09-24 起源码版与安装版共用一份现行 CONFIG；`preview` 参数和 `/config/preview` 仅保留为兼容别名，和默认 `stable` 相同。不要把“已关闭 CONFIG 模型”说成“两站渠道已下架”。
 
 ## 管理卡片入口
 
@@ -10,7 +10,7 @@
 
 这项开关由画布远程目录和提交前检查执行，暂停新请求，保留已有任务恢复。它不关闭供应商账户，也不拦截绕过画布直接发往中转站的请求。模型在中转站或上游本身不可用时，打开 CONFIG 开关不能修复该上游。
 
-远端工具已安装到 `/srv/flow-config/catalog-control.mjs`。本机包装器是 `scripts/config-channel-control.py`，使用 Paramiko、SSH `154.12.57.162:22`，以 `flowconfig` 身份调用。认证读取 `CONFIG_SSH_PASSWORD` 或 `CONFIG_SSH_KEY`，复用当前会话的有效凭据；脚本和规则中不保存密码。
+远端工具已安装到 `/srv/flow-config/catalog-control.mjs`。2026-10-25 起，本机包装器 `scripts/config-channel-control.py` 默认使用 SSH `45.58.184.163:22`、用户 `debian`，经 `sudo -n` 以 `flowconfig` 身份调用。认证读取 `CONFIG_SSH_KEY`，也支持显式覆盖 HOST/PORT/USER/PASSWORD；脚本和规则中不保存凭据。旧 `154.12.57.162`、`154.12.57.46` 的副本不再是当前源站。
 
 ## 操作
 

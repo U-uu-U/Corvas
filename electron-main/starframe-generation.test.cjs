@@ -10,6 +10,9 @@ const { PassThrough } = require('node:stream');
 const sharp = require('sharp');
 const { STARFRAME_MODEL } = require('./starframe-video.cjs');
 
+// Exercise legacy transport contracts separately from the retirement gate.
+test.beforeEach(t => t.mock.method(require('../shared/relay-sites.cjs'), 'isRetiredRelay', () => false));
+
 let profile, fetchFixture, httpFixture, Bridge;
 const originalLoad = Module._load;
 try {

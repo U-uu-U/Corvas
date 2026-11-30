@@ -96,12 +96,21 @@ export function resolveImageDimensions(tier, ratio, fallback = {}) {
 export function resolveGenerationDisplaySize({
     kind = 'image',
     referenceSize = null,
+    resultSize = null,
     ratio = '',
     size = '',
     longEdge = 320
 } = {}) {
     const referenceWidth = Number(referenceSize?.width) || 0;
     const referenceHeight = Number(referenceSize?.height) || 0;
+    const resultWidth = Number(resultSize?.naturalWidth || resultSize?.pixelWidth || resultSize?.width);
+    const resultHeight = Number(resultSize?.naturalHeight || resultSize?.pixelHeight || resultSize?.height);
+    if (Number.isFinite(resultWidth) && resultWidth > 0 && Number.isFinite(resultHeight) && resultHeight > 0) {
+        // Keep the canvas scale, but a finished image owns its aspect ratio.
+        const edge = Math.max(referenceWidth, referenceHeight) || Math.max(48, Number(longEdge) || 320);
+        const scale = edge / Math.max(resultWidth, resultHeight);
+        return { width: resultWidth * scale, height: resultHeight * scale };
+    }
     if (referenceWidth > 0 && referenceHeight > 0) {
         return { width: referenceWidth, height: referenceHeight };
     }

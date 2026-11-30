@@ -294,7 +294,7 @@ function mappedRuleCode(value, rules) {
     const node = failureNode(value) || value;
     const upstreamCode = node?.error?.code ?? node?.code;
     if (typeof upstreamCode !== 'string' || upstreamCode.length > 256) return null;
-    const rule = rules.slice(0, 100).find(candidate => candidate?.upstreamCode === upstreamCode
+    const rule = rules.slice(0, 500).find(candidate => candidate?.upstreamCode === upstreamCode
         && Object.hasOwn(CATALOG, candidate.publicCode));
     return rule?.publicCode || null;
 }

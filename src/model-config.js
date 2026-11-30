@@ -8,12 +8,13 @@
 // 并且由主进程用 shared/schemas/model-config.schema.json 做完整 schema 校验——远端 JSON 是
 // 不可信输入，宁可整包丢弃也不能让坏数据进入 UI。这里只做一层廉价的结构兜底。
 import { DEFAULT_MODEL_CONFIG } from './model-config-default.js';
+import editionProfile from '../shared/edition-profile.cjs';
 
 export const MODEL_CONFIG_CACHE_KEY = 'flow-canvas-model-config-v1';
 export const MODEL_CONFIG_URL_KEY = 'flow-canvas-model-config-url-v1';
-// 内置更新源：写死的线上地址（artconfig.ravenhash.org 的 /config 只读接口）。
+// 内置更新源：企业专享版默认指向 vids.ravenhash.org/config，个人版指向 artconfig.ravenhash.org/config。
 // 首次启动、以及用户从未改过地址时都用它；在设置里清空地址可显式关闭远端更新。
-export const DEFAULT_MODEL_CONFIG_URL = 'https://artconfig.ravenhash.org/config';
+export const DEFAULT_MODEL_CONFIG_URL = editionProfile.DEFAULT_CONFIG_URL;
 export const DEFAULT_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 export const MIN_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 export const MAX_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -37,6 +38,9 @@ const ORIGIN_LABELS = Object.freeze({
 });
 
 const VALID_KINDS = ['image', 'video', 'text'];
+const VALID_ADAPTERS = new Set(['newapi', 'sub2api', 'openai-compat']);
+const VALID_PROTOCOLS = new Set(['openai-chat', 'openai-responses', 'anthropic-messages', 'gemini-native', 'image-generation', 'openai-video']);
+const VALID_AUTH_MODES = new Set(['bearer', 'x-api-key', 'x-goog-api-key']);
 export const EMPTY_REMOTE_MODEL_CONFIG = Object.freeze({ schemaVersion: 1, revision: 0, catalogMode: 'remote', models: [] });
 // Retired, unconnected templates must not return through an older remote config.
 const RETIRED_TEMPLATE_IDS = new Set([
@@ -61,6 +65,48 @@ function compileMatchSources(model) {
     return usable;
 }
 
+function isValidCatalogScope(scope) {
+    return isPlainObject(scope)
+        && Array.isArray(scope.hosts) && scope.hosts.length > 0
+        && !scope.hosts.some(host => typeof host !== 'string' || host.length > 253 || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(host))
+        && Array.isArray(scope.kinds) && scope.kinds.length > 0
+        && !scope.kinds.some(kind => !VALID_KINDS.includes(kind));
+}
+
+function normalizeCatalogSites(rawSites) {
+    if (!Array.isArray(rawSites)) return undefined;
+    const seen = new Set();
+    const sites = [];
+    for (const site of rawSites.slice(0, 50)) {
+        if (!isPlainObject(site)) continue;
+        const id = typeof site.id === 'string' ? site.id.trim() : '';
+        const name = typeof site.name === 'string' ? site.name.trim() : '';
+        const host = typeof site.host === 'string' ? site.host.trim().toLowerCase() : '';
+        const origin = typeof site.origin === 'string' ? site.origin.trim() : '';
+        const adapterType = VALID_ADAPTERS.has(site.adapterType) ? site.adapterType : '';
+        if (!id || !/^[a-z0-9-]+$/.test(id) || !name || !host || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(host) || !adapterType || seen.has(id)) continue;
+        try {
+            const parsed = new URL(origin);
+            if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) continue;
+        } catch { continue; }
+        seen.add(id);
+        sites.push({
+            id,
+            name,
+            host,
+            origin,
+            adapterType,
+            apiBasePath: typeof site.apiBasePath === 'string' && site.apiBasePath.trim() ? site.apiBasePath.trim() : '/v1',
+            protocols: Array.isArray(site.protocols) ? site.protocols.filter(p => VALID_PROTOCOLS.has(p)) : [],
+            authMode: VALID_AUTH_MODES.has(site.authMode) ? site.authMode : 'bearer',
+            ...(typeof site.loginUrl === 'string' && /^https?:\/\//i.test(site.loginUrl) ? { loginUrl: site.loginUrl } : {}),
+            ...(typeof site.keysUrl === 'string' && /^https?:\/\//i.test(site.keysUrl) ? { keysUrl: site.keysUrl } : {}),
+            ...(typeof site.updatedAt === 'string' ? { updatedAt: site.updatedAt } : {})
+        });
+    }
+    return sites;
+}
+
 // 渲染层兜底校验：主进程已经用 ajv 校验过，这里只保证「拿到的东西至少是我们认识的结构」。
 // 单条损坏只丢该条；整体不可用返回 null，调用方保持当前配置不变。
 export function readModelConfig(raw) {
@@ -70,14 +116,10 @@ export function readModelConfig(raw) {
     if (raw.defaultModels !== undefined && (!isPlainObject(raw.defaultModels)
         || Object.entries(raw.defaultModels).some(([kind, id]) => !VALID_KINDS.includes(kind)
             || typeof id !== 'string' || !id.trim() || id.length > 200))) return null;
-    if (raw.catalogScope !== undefined) {
-        const scope = raw.catalogScope;
-        if (!isPlainObject(scope)
-            || !Array.isArray(scope.hosts) || !scope.hosts.length
-            || scope.hosts.some(host => typeof host !== 'string' || host.length > 253 || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(host))
-            || !Array.isArray(scope.kinds) || !scope.kinds.length
-            || scope.kinds.some(kind => !VALID_KINDS.includes(kind))) return null;
-    }
+    if (raw.catalogScope !== undefined && !isValidCatalogScope(raw.catalogScope)) return null;
+    if (raw.catalogScopes !== undefined && (!Array.isArray(raw.catalogScopes)
+        || raw.catalogScopes.length === 0 || raw.catalogScopes.length > 50
+        || raw.catalogScopes.some(scope => !isValidCatalogScope(scope)))) return null;
     const seen = new Set();
     const models = [];
     for (const entry of raw.models) {
@@ -102,10 +144,13 @@ export function readModelConfig(raw) {
         });
     }
     if (raw.models.length && !models.length) return null;
+    const sites = normalizeCatalogSites(raw.sites);
     return {
         schemaVersion: MODEL_CONFIG_SCHEMA_VERSION,
         ...(raw.catalogMode === 'remote' ? { catalogMode: 'remote' } : {}),
         ...(raw.catalogScope ? { catalogScope: { hosts: [...raw.catalogScope.hosts], kinds: [...raw.catalogScope.kinds] } } : {}),
+        ...(raw.catalogScopes ? { catalogScopes: raw.catalogScopes.map(scope => ({ hosts: [...scope.hosts], kinds: [...scope.kinds] })) } : {}),
+        ...(sites ? { sites } : {}),
         ...(raw.defaultModels ? { defaultModels: { ...raw.defaultModels } } : {}),
         revision: Number.isFinite(Number(raw.revision)) ? Number(raw.revision) : 0,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
@@ -147,7 +192,9 @@ async function defaultRemoteLoader({ url }) {
         return { ok: false, error: '本地配置接口不可用（preload 未加载）' };
     }
     try {
-        const result = await bridge.fetch({ url });
+        const requestUrl = new URL(url);
+        requestUrl.searchParams.set('capabilities', 'relay-ai');
+        const result = await bridge.fetch({ url: requestUrl.href });
         if (!result || result.success !== true) {
             return { ok: false, error: String(result?.error || '服务器未返回配置') };
         }
@@ -208,12 +255,27 @@ export function createModelConfigStore(options = {}) {
         }
     }
 
+    function isLegacyEditionConfigUrl(value) {
+        if (!editionProfile.IS_ENTERPRISE_EDITION) return false;
+        try {
+            const host = new URL(String(value || '').trim()).hostname.toLowerCase();
+            return (host === 'ravenhash.org' || host.endsWith('.ravenhash.org')) && host !== 'vids.ravenhash.org';
+        } catch (_) {
+            return false;
+        }
+    }
+
     // 地址需要区分「从未设置」（null → 用内置默认）与「显式清空」（'' → 关闭远端更新），
     // 所以不像其它键那样把空串当成删除。
     function readUrlValue() {
         try {
             const value = storage?.getItem(MODEL_CONFIG_URL_KEY);
-            return value === null || value === undefined ? null : String(value);
+            if (value === null || value === undefined) return null;
+            const trimmed = String(value);
+            if (isLegacyEditionConfigUrl(trimmed)) {
+                return editionProfile.ENTERPRISE_CONFIG_URL;
+            }
+            return trimmed;
         } catch (_) {
             return null;
         }
@@ -240,6 +302,7 @@ export function createModelConfigStore(options = {}) {
         try {
             const raw = JSON.parse(readStoredValue(storage, MODEL_CONFIG_CACHE_KEY) || 'null');
             if (!isPlainObject(raw)) return null;
+            if (isLegacyEditionConfigUrl(raw.url)) return null;
             if (remoteOnly && (raw.config?.catalogMode !== 'remote' || normalizeUrl(raw.url) !== state.url)) return null;
             const config = parse(raw.config);
             if (!config) return null;

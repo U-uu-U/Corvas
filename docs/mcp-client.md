@@ -4,7 +4,7 @@ Corvas 管理 Rhino、Blender 等本机软件的 MCP 连接，外部 Codex 对�
 
 ## 连接方式
 
-进入 **设置 > API > MCP 外部软件连接**，点击加号。
+进入 **设置 > 创作 > MCP 外部软件连接**，点击加号；应用中心的“连接管理”也可直达这里。
 
 | 类型 | 配置 |
 | --- | --- |
@@ -16,6 +16,8 @@ Corvas 管理 Rhino、Blender 等本机软件的 MCP 连接，外部 Codex 对�
 
 保存并连接后会显示连接状态和完整工具列表。已有配置可编辑、停用、删除或重新连接；重连会重新读取工具。外部助手只能调用交接任务目标软件的已启用连接。Blender 服务名称包含 Blender；Rhino 名称包含 Rhino/Cordyceps，或提供 `rhino_scene` 工具。
 
+应用中心支持把网页和本地软件加入有序工作流，详见 [应用中心与常用工作流](application-center.md)。显式绑定优先；通用工作流创建时固定各步骤的 `serverId`，之后按该快照发现工具。未绑定的网页不会自动获得其他软件的连接权限。
+
 环境变量和请求头不会回传到表单。编辑时留空保留原值，输入 `{}` 清空。配置使用 Electron `safeStorage` 加密，单独保存在应用数据目录的 `data/mcp-clients.json`，不改动已有 API 配置。解密失败时保留原文件，不静默覆盖。
 
 ## Codex 交接
@@ -23,10 +25,14 @@ Corvas 管理 Rhino、Blender 等本机软件的 MCP 连接，外部 Codex 对�
 工作台的预览、整理或动画按钮创建持久交接任务，固定原项目、有序素材节点和素材版本。用户复制交接指令到已连接 Corvas MCP 的 Codex 对话；创建任务不会自动发送消息或唤醒空闲对话。接手后状态回写到工作台，确认和错误处理在 Codex 中完成。记录对话链接后可从工作台返回该对话。
 
 - `handoff.list/get`：显式传入 `projectId`，读取任务与 `referenceIssues`；素材变化时先核对原始要求。
+- `handoff.templates/skill/start`：发现可视化 Skill、读取规范、在用户要求执行时创建运行任务。`skill` 支持模板 ID 或原项目/任务 ID，运行任务使用固定快照。
 - `handoff.claim`：未接手任务使用稳定 `clientId`；跨对话恢复时沿用返回的 `owner.clientId`。可记录 `codex://threads/<uuid>` 的 `conversationUrl`。
 - `handoff.tools`：取得目标软件真实 schema、`serverId`、远端 `name` 和 `binding`，不返回启动命令、环境变量、认证头或连接 URL。
 - `handoff.call`：传入原项目、任务、owner、工具绑定、参数和稳定 `requestId`。响应丢失时复用原请求，不换 ID 重发。
+- `handoff.node`：节点图任务还需传 `nodeId`，依次更新当前节点的 `running/awaiting_user/completed/failed`；完成时提交真实 `resultNodeIds/files/text` 和验收摘要。读取 `currentInputs/currentTransition` 取得上一步产物及交接说明。Harness 模式可以使用助手自己的工具，无需每个应用都配置画布 MCP。人工节点必须在画布中确认；失败节点由用户继续；使用画布 MCP 调用时也传该 `nodeId`。
 - `handoff.update`：同步 `running/awaiting_user/completed/failed/canceled` 与摘要。只有原项目已存在的产物才能填入 `resultNodeIds`。
+
+节点图任务的 `resultNodeIds` 与完成状态改由输出节点产生，不能通过 `handoff.update` 跳过节点。原有无节点图的 Rhino/Blender 任务保留原行为。不能显示在画布上的模型文件使用节点的 `files` 记录，在任务中查看和打开文件位置。
 
 产物回画布使用 `flow_canvas.item.add` 并显式传任务的 `projectId`；切换当前项目不会改变输出归属。同一路径重复导入会复用节点。单纯返回截图或文件路径不代表已经入库。
 
@@ -47,7 +53,19 @@ Corvas 管理 Rhino、Blender 等本机软件的 MCP 连接，外部 Codex 对�
 
 未知结果可用声明只读的工具核验。混合读写工具不能仅凭 action 参数推定只读；没有独立只读工具时，可在软件界面核验后，通过 `update.resolvedCalls` 提交观察结果。已取消任务也可补充核验，但不能重新开启。
 
-对外使用 `mcp/flow-canvas-mcp.mjs` 本机 stdio 入口，不含 ChatGPT 网页端远程 MCP 或 OAuth。内部 Agent 的历史外部任务保留可读记录，但不能继续执行通用软件调用。混元到 Rhino 固定流程保留 `workflow.*` 及检查点；独立模式用 `workflow.list/configure` 查看和设置。
+对外可使用 `mcp/flow-canvas-mcp.mjs` 本机 stdio 入口，或设置里提供的本机 Streamable HTTP MCP 地址；不包含公网托管或 OAuth。内部 Agent 的历史外部任务保留可读记录，但不能继续执行通用软件调用。混元到 Rhino 固定流程保留 `workflow.*` 及检查点；独立模式用 `workflow.list/configure` 查看和设置。应用中心通用模板由外部 Agent 接手，不由该固定流程自动执行。
+
+## 账号与模型绑定
+
+外部 Harness 可通过三个独立工具检查已有账号及修正默认模型。这些工具不加入画布内 Agent 的工具列表，不创建 Key、不改端点，也不会提交生成。
+
+1. `flow_canvas.account.list {"kind":"image"}`：读取已有账号、已核验的模型权限、当前默认项和配置 `revision`。`kind` 可省略；结果不含 Key，未核验账号没有可选模型。
+2. `flow_canvas.account.verify {"accountId":"已有账号ID","baseRevision":12}`：使用该账号已保存的 Key 与原端点查询模型权限。成功后的结果包含新的配置版本；失败不凭模型名称猜权限。
+3. `flow_canvas.account.select {"accountId":"已有账号ID","model":"gpt-image-2.5-sunburst","kind":"image","baseRevision":13}`：仅选择已核验且当前 CONFIG 允许的模型作为该用途默认项。传入上一步实际返回的版本，冲突时重新读取，不盲目覆盖。
+
+选择默认账号不改已有节点绑定、历史任务或正在运行的生成。若用户要修复某个现存节点，先核对该节点原绑定，再通过画布事务显式修改；不要以更改默认项替代节点修复。
+
+HTTP 和 stdio 使用同一份工具定义，内部均转发至 `POST /account/tools/<toolName>` 并读取结果。`accountToolsVersion=1` 只在旧配置升级时补充这三个允许项；升级后用户显式禁用的工具不会再次开启，调用仍经过普通 MCP allowlist。运行中的旧安装包若没有账号接口，仅替换 stdio 脚本不会使它具备该能力，需要运行相应新版客户端。
 
 ## 验证
 

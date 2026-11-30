@@ -96,5 +96,6 @@ test('cookie 解析与序列化：HttpOnly + SameSite=Strict + 可选 Secure', (
     const parsed = parseCookies(`a=1; flow_config_session=${encodeURIComponent('tok en/+')}; b=2`);
     assert.equal(parsed.get('flow_config_session'), 'tok en/+');
     assert.equal(parseCookies('').size, 0);
+    assert.equal(parseCookies('broken=%E0%A4%A; ok=1').get('ok'), '1');
     assert.match(serializeCookie('x', '', { maxAgeSeconds: 0 }), /Max-Age=0/);
 });

@@ -3,63 +3,56 @@ import { CATALOG_STYLE, catalogActionsMarkup, catalogPaneMarkup, catalogDialogMa
 
 export const EDITOR_STYLE = `
 [hidden] { display: none !important; }
-main { max-width: 1440px; margin: 0 auto; }
-header .badge { white-space: normal; overflow-wrap: anywhere; }
 input, select, textarea, button { letter-spacing: 0; }
-input[type=number], input[type=search], select { background: #0b0d12; color: inherit; border: 1px solid #2b3140; border-radius: 6px; padding: 8px 10px; font: inherit; }
-button:disabled { cursor: default; opacity: .5; }
-:focus-visible { outline: 2px solid #81b3d8; outline-offset: 2px; }
+button:disabled { cursor: default; opacity: .45; }
+:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
 .editor-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
-.editor-tabs { display: flex; gap: 4px; }
-.editor-tabs button { background: none; border-color: transparent; border-radius: 4px; }
-.editor-tabs [aria-selected=true] { background: #25313a; color: #c6e2ea; border-color: #40545b; }
-.editor-grid { display: grid; grid-template-columns: 270px minmax(0, 1fr); border-top: 1px solid #2b3140; border-bottom: 1px solid #2b3140; }
-.model-browser { padding: 18px 16px 18px 0; border-right: 1px solid #2b3140; min-width: 0; }
-.model-filter { display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 8px; align-items: center; }
+.editor-tabs { display: inline-flex; gap: 4px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 9px; padding: 3px; }
+.editor-tabs button { background: transparent; border-color: transparent; border-radius: 6px; padding: 6px 14px; font-size: 13px; color: var(--text-secondary); }
+.editor-tabs button:hover:not(:disabled) { color: var(--text-primary); background: rgba(255,255,255,0.04); }
+.editor-tabs [aria-selected=true] { background: rgba(59,130,246,0.2); color: #eff6ff; border-color: rgba(59,130,246,0.45); }
+.editor-grid { display: grid; grid-template-columns: 290px minmax(0, 1fr); border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); }
+.model-browser { padding: 16px 16px 16px 0; border-right: 1px solid var(--border-subtle); min-width: 0; }
+.model-filter { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; align-items: center; }
 .model-filter input { grid-column: 1 / -1; width: 100%; min-width: 0; }
-.model-list { max-height: 740px; overflow: auto; margin-top: 12px; scrollbar-width: thin; scrollbar-color: #48515d transparent; }
-.model-entry { display: block; width: 100%; text-align: left; border: 0; border-left: 2px solid transparent; border-radius: 0; background: none; padding: 11px 12px; }
+.model-list { max-height: 700px; overflow: auto; margin-top: 12px; scrollbar-width: thin; scrollbar-color: #3a4559 transparent; display: flex; flex-direction: column; gap: 6px; }
+.model-entry { display: block; width: 100%; text-align: left; border: 1px solid transparent; border-left: 3px solid transparent; border-radius: 7px; background: var(--bg-input); padding: 10px 11px; }
 .model-entry strong, .model-entry small { display: block; white-space: normal; overflow-wrap: anywhere; }
-.model-entry strong { font-size: 13px; font-weight: 600; }
-.model-entry small { color: #939caa; font-size: 11px; margin-top: 4px; }
-.model-entry:hover { background: #1b232a; }
-.model-entry[aria-selected=true] { background: #202d33; border-left-color: #94bdbe; }
+.model-entry strong { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.model-entry small { color: var(--text-secondary); font-size: 11px; margin-top: 3px; }
+.model-entry:hover { background: #181e2b; border-color: var(--border-subtle); }
+.model-entry[aria-selected=true] { background: #182032; border-color: rgba(59,130,246,0.4); border-left-color: #3b82f6; }
 .model-details { padding: 18px 0 20px 24px; min-width: 0; }
-.model-heading { display: flex; gap: 12px; justify-content: space-between; align-items: start; margin-bottom: 20px; }
-.model-heading output { overflow-wrap: anywhere; min-width: 0; color: #aeb8c6; font-size: 12px; }
+.model-heading { display: flex; gap: 12px; justify-content: space-between; align-items: center; margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
+.model-heading output { overflow-wrap: anywhere; min-width: 0; color: var(--text-secondary); font-size: 12.5px; }
 .model-heading button { flex-shrink: 0; font-size: 12px; }
 #modelFields { border: 0; padding: 0; margin: 0; min-width: 0; }
-.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; }
-.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: #bfc6d1; font-size: 12px; }
+.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--text-secondary); font-size: 12px; }
 .field.full { grid-column: 1 / -1; }
 .field-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.field input, .field select, .field textarea { width: 100%; min-width: 0; border-radius: 6px; font: 13px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; }
+.field input, .field select, .field textarea { width: 100%; min-width: 0; border-radius: 7px; font: 13px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
 .field textarea { min-height: 82px; resize: vertical; }
-.field-label { color: #aeb7c6; }
-.form-section { border: 0; border-top: 1px solid #29303b; padding: 18px 0 0; margin: 20px 0 0; }
-.form-section h3 { font-size: 13px; font-weight: 600; color: #d3d9e1; margin: 0 0 14px; }
-.price-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; font-size: 11px; color: #939caa; }
-.reference-block + .reference-block { margin-top: 16px; padding-top: 16px; border-top: 1px dashed #262d38; }
-.reference-block + .reference-block { margin-top: 16px; padding-top: 16px; border-top: 1px solid #21272f; }
-.publish-bar { padding: 16px 0; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.form-section { border: 0; border-top: 1px solid var(--border-subtle); padding: 18px 0 0; margin: 20px 0 0; }
+.form-section h3 { font-size: 13.5px; font-weight: 600; color: var(--text-primary); margin: 0 0 14px; }
+.price-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; font-size: 11.5px; color: var(--text-muted); }
+.reference-block + .reference-block { margin-top: 16px; padding-top: 16px; border-top: 1px dashed var(--border-subtle); }
+.publish-bar { padding: 14px 18px; margin: 16px -20px -18px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; background: rgba(16, 20, 29, 0.94); backdrop-filter: blur(8px); border-top: 1px solid var(--border-subtle); border-radius: 0 0 12px 12px; position: sticky; bottom: 0; z-index: 12; }
 .publish-bar input[type=text] { flex: 1 1 220px; min-width: 0; }
-#editorState { font-size: 12px; color: #a2c9b1; }
-#editorState[data-error=true] { color: #e7a1a1; }
-.table-scroll { width: 100%; overflow: auto; scrollbar-width: thin; scrollbar-color: #48515d transparent; }
+#editorState { font-size: 12.5px; color: #6ee7b7; font-weight: 500; }
+#editorState[data-error=true] { color: #fca5a5; }
+.table-scroll { width: 100%; overflow: auto; scrollbar-width: thin; scrollbar-color: #3a4559 transparent; }
 table td:last-child { min-width: 190px; }
 pre.errors { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-    header { padding: 14px 16px; }
-    main { padding: 16px; }
     .editor-grid { grid-template-columns: minmax(0, 1fr); }
-    .model-browser { border-right: 0; border-bottom: 1px solid #2b3140; padding: 14px 0; }
-    .model-list { max-height: 190px; }
+    .model-browser { border-right: 0; border-bottom: 1px solid var(--border-subtle); padding: 14px 0; }
+    .model-list { max-height: 220px; }
     .model-details { padding: 18px 0; }
     .model-heading { flex-wrap: wrap; }
     .field-grid { grid-template-columns: minmax(0, 1fr); }
-    .publish-bar { align-items: stretch; }
+    .publish-bar { margin: 14px 0 0; border-radius: 9px; position: static; align-items: stretch; }
     .publish-bar label { width: 100%; }
-    .login { padding: 16px; }
 }
 ${CATALOG_STYLE}
 `;
@@ -106,7 +99,7 @@ export function modelEditorMarkup() {
               <div class="field-grid">
                 <label class="field full"><span>模型 ID</span><input type="text" data-field="catalogModel" maxlength="200" autocomplete="off" spellcheck="false" placeholder="未设置"></label>
                 <input type="hidden" data-field="catalogEnabled">
-                <label class="field full"><span>API 主机名</span><textarea data-field="catalogHosts" rows="2" placeholder="art.ravenhash.org&#10;cart.ravenhash.org" spellcheck="false"></textarea></label>
+                <label class="field full"><span>API 主机名</span><textarea data-field="catalogHosts" rows="2" placeholder="ai.ravenhash.org&#10;vids.ravenhash.org" spellcheck="false"></textarea></label>
               </div>
               <div class="form-section"><h3>模型展示</h3></div>
               <div class="field-grid">${DISPLAY_FIELDS.slice(0, 2).map(field).join('')}</div>
@@ -127,7 +120,7 @@ export function modelEditorMarkup() {
                   <label class="field"><span>售价状态</span><select data-field="priceMode"><option value="inherit">沿用客户端默认价</option><option value="unknown">费用未知</option><option value="known">指定售价</option></select></label>
                 </div>
                 <div id="priceScope" class="field-grid" style="margin-top:16px" hidden>
-                  <label class="field full"><span>适用 API 域名</span><textarea data-field="hosts" rows="2" placeholder="art.ravenhash.org" spellcheck="false"></textarea></label>
+                  <label class="field full"><span>适用 API 域名</span><textarea data-field="hosts" rows="2" placeholder="ai.ravenhash.org" spellcheck="false"></textarea></label>
                 </div>
                 <div id="knownPriceFields" class="field-grid" style="margin-top:16px" hidden>
                   <label class="field"><span>售价金额</span><input type="number" data-field="amount" min="0" max="1000000" step="any" inputmode="decimal"></label>

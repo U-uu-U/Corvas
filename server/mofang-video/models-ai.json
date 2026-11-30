@@ -1,0 +1,5 @@
+[
+  {"model":"sd2.5-n-480p","upstreamModel":"sd2.5-n","label":"Seedance 2.5 N · 480p","resolution":"480p","costCny":4.5,"saleCny":6},
+  {"model":"sd2.5-n","upstreamModel":"sd2.5-n","label":"Seedance 2.5 N · 720p","resolution":"720p","costCny":5.5,"saleCny":8},
+  {"model":"sd2.5-nb","upstreamModel":"sd2.5-n","label":"Seedance 2.5 N · 1080p","resolution":"1080p","costCny":7.5,"saleCny":10}
+]

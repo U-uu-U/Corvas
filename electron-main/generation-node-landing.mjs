@@ -73,6 +73,9 @@ function generationRecord(project, source, output) {
 
 function convertImage(project, source, output, filePath) {
     const resultItem = object(output._resultItem) ? output._resultItem : {};
+    const size = resolveGenerationDisplaySize({ resultSize: resultItem,
+        referenceSize: { width: positive(source.width, positive(resultItem.width, 300)),
+            height: positive(source.height, positive(resultItem.height, 300)) } });
     const media = {
         ...clone(resultItem),
         ...(source.displayName ? { displayName: source.displayName } : {}),
@@ -82,8 +85,7 @@ function convertImage(project, source, output, filePath) {
         filePath,
         x: coordinate(source.x),
         y: coordinate(source.y),
-        width: positive(source.width, positive(resultItem.width, 300)),
-        height: positive(source.height, positive(resultItem.height, 300)),
+        ...size,
         addedAt: Date.now(),
         generation: { ...generationRecord(project, source, output), replacedGenerator: true },
         runStatus: 'done',
@@ -122,6 +124,7 @@ function appendMedia(project, source, output, filePath) {
     const config = source.generation?.config || source.config || {};
     const size = resolveGenerationDisplaySize({
         kind: source.generation?.nodeType || source.nodeType,
+        resultSize: output._resultItem,
         referenceSize: source,
         ratio: config.ratio,
         size: `${Number(config.width) || 1024}x${Number(config.height) || 1024}`,

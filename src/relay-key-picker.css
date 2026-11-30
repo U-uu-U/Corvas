@@ -23,3 +23,9 @@
 .relay-key-picker button:focus-visible,.relay-key-picker input:focus-visible { outline:2px solid #77b69b; outline-offset:2px; }
 .relay-key-picker [data-empty] { padding:24px 0; color:var(--text-secondary); text-align:center; font-size:13px; }
 .relay-key-picker [hidden] { display:none; }
+.relay-key-authorization { display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px 24px; padding:18px 0; margin:0; border-top:1px solid var(--border-color); border-bottom:1px solid var(--border-color); font-size:12px; line-height:1.5; }
+.relay-key-authorization dt { color:var(--text-secondary); }
+.relay-key-authorization dd { margin:0; overflow-wrap:anywhere; }
+.relay-key-picker [data-manage-keys] { margin-right:auto; }
+.relay-key-error { color:#d1a46a; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.relay-key-error:empty { display:none; }

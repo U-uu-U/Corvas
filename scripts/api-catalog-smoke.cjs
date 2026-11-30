@@ -14,11 +14,11 @@ function entry(kind, model, label, hosts) {
         match: { model: [`^${model}$`] }, catalog: { model, hosts, enabled: true },
         presentation: { label, routeLabel: label, routeGroup: '', routeOrder: 0 } };
 }
-const videoA = entry('video', 'sd2.5-route1', 'Remote video A', ['art.ravenhash.org', 'cart.ravenhash.org']);
-const videoB = entry('video', 'sd2.5-route2', 'Remote video B', ['art.ravenhash.org', 'cart.ravenhash.org']);
+const videoA = entry('video', 'sd2.5-route1', 'Remote video A', ['art.ravenhash.org', 'ai.ravenhash.org']);
+const videoB = entry('video', 'sd2.5-route2', 'Remote video B', ['art.ravenhash.org', 'ai.ravenhash.org']);
 const imageA = entry('image', 'gpt-image-2', 'Remote image A', ['ai.ravenhash.org']);
 const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
-    catalogScope: { hosts: ['art.ravenhash.org', 'cart.ravenhash.org'], kinds: ['video'] },
+    catalogScope: { hosts: ['art.ravenhash.org', 'ai.ravenhash.org'], kinds: ['video'] },
     fields: baseline.fields, capabilities: baseline.capabilities, models: [videoA, videoB, imageA] };
 
 (async () => {
@@ -77,7 +77,9 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
         const openSettings = async () => {
             const onboarding = page.locator('#siteLoginDialog[open]');
             if (await onboarding.count()) {
-                assert.equal(await onboarding.locator('[data-login-site]').count(), 3);
+                assert.equal(await onboarding.locator('[data-auth-login]').count(), 1);
+                assert.equal(await onboarding.locator('[data-auth-register]').count(), 1);
+                assert.equal(await onboarding.locator('[data-login-site]').count(), 0, 'First use starts with New API authentication, not a station picker');
                 await onboarding.locator('header img').evaluate(image => image.decode());
                 const bounds = await onboarding.evaluate(element => {
                     const rect = element.getBoundingClientRect();
@@ -86,6 +88,15 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
                 });
                 assert.ok(Math.abs(bounds.centerX - bounds.width / 2) < 2 && Math.abs(bounds.centerY - bounds.height / 2) < 2);
                 await page.screenshot({ path: path.join(artifactDir, 'site-login-first-launch.png') });
+                await onboarding.locator('[data-auth-register]').click();
+                await page.waitForFunction(() => !document.querySelector('[data-auth-login]').disabled);
+                assert.deepEqual((await app.evaluate(() => globalThis.apiCatalogSmoke.openedRelayPages)).at(-1),
+                    { site: 'ai', login: true, destination: 'register' });
+                assert.equal(await onboarding.isVisible(), true, 'The welcome screen waits for a saved binding');
+                await onboarding.locator('[data-auth-login]').click();
+                await page.waitForFunction(() => !document.querySelector('[data-auth-login]').disabled);
+                assert.deepEqual((await app.evaluate(() => globalThis.apiCatalogSmoke.openedRelayPages)).at(-1),
+                    { site: 'ai', login: true, destination: 'login' });
                 await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
                     .find(window => /index\.html|^http:\/\/127\.0\.0\.1:15321\//.test(window.webContents.getURL())).setSize(900, 760));
                 assert.equal(await onboarding.evaluate(element => element.scrollWidth > element.clientWidth), false);
@@ -95,7 +106,7 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
                 await onboarding.locator('[data-login-skip]').click();
                 await page.reload();
                 await onboarding.waitFor();
-                assert.equal(await onboarding.locator('[data-login-site]').count(), 3, 'An empty API list must prompt again after reload, even with a legacy skip flag');
+                assert.equal(await onboarding.locator('[data-auth-login]').count(), 1, 'An empty API list must prompt again after reload, even with a legacy skip flag');
                 await onboarding.locator('[data-login-manual]').click();
                 await form.waitFor();
                 assert.equal(await page.locator('#agentApiSettingsPane').isVisible(), true);
@@ -106,7 +117,7 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
                 await page.locator('#agentSettingsBtn').click();
             }
             await page.locator('#agentApiSettingsTab').click();
-            assert.equal(await page.locator('#agentStationAccounts [data-station]').count(), 3);
+            assert.equal(await page.locator('#agentStationAccounts [data-station]').count(), 2);
             assert.equal(await page.locator('#agentLegacyApiConfiguration').isVisible(), true);
             assert.equal(await page.locator('#agentCreationSettingsPane #mcpClientSettings').count(), 1);
             assert.equal(await page.locator('#agentCreationSettingsPane #agentApiDiagnostics').count(), 1);
@@ -184,8 +195,8 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
         await page.locator('#siteLoginDialog[open]').waitFor();
         await openSettings();
         await page.locator('#agentAddApiBtn').click();
-        await page.locator('[data-template="ravenhash-video-cart"]').click();
-        assert.equal(await page.locator('#agentFormEndpoint').inputValue(), 'https://cart.ravenhash.org/v1',
+        await page.locator('[data-template="ravenhash-video-ai"]').click();
+        assert.equal(await page.locator('#agentFormEndpoint').inputValue(), 'https://ai.ravenhash.org/v1',
             'The Cart quick template must select the new station explicitly');
         await assertManaged('video');
         await page.locator('#agentApiFormClose').click();
@@ -202,19 +213,19 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
         assert.equal(art.model, 'sd2.5-route2');
         assert.ok((await saved()).globalConfig.videoProviderId.includes(art.id));
 
-        await fill('Cart remote', 'https://cart.ravenhash.org/v1');
+        await fill('Cart remote', 'https://ai.ravenhash.org/v1');
         await page.locator('[data-template="ravenhash-video"]').click();
-        assert.equal(await page.locator('#agentFormEndpoint').inputValue(), 'https://cart.ravenhash.org/v1',
+        assert.equal(await page.locator('#agentFormEndpoint').inputValue(), 'https://ai.ravenhash.org/v1',
             'Selecting the video template must preserve the manually entered Cart endpoint');
         await page.locator('#agentFormName').fill('Cart remote');
         await assertManaged('video');
         await page.locator('#agentGetApiBtn').click();
-        assert.deepEqual(await app.evaluate(() => globalThis.apiCatalogSmoke.openedSites), ['cart'],
+        assert.deepEqual(await app.evaluate(() => globalThis.apiCatalogSmoke.openedSites), ['ai'],
             'Get API on a Cart account must route to the Cart site without opening a real browser');
-        assert.deepEqual(await app.evaluate(() => globalThis.apiCatalogSmoke.openedUrls), ['https://cart.ravenhash.org/'],
+        assert.deepEqual(await app.evaluate(() => globalThis.apiCatalogSmoke.openedUrls), ['https://ai.ravenhash.org/'],
             'The main process must map the Cart site to the exact new-station URL');
-        const cart = await save('Cart remote', 'https://cart.ravenhash.org/v1');
-        assert.equal(cart.endpoint, 'https://cart.ravenhash.org/v1');
+        const cart = await save('Cart remote', 'https://ai.ravenhash.org/v1');
+        assert.equal(cart.endpoint, 'https://ai.ravenhash.org/v1');
         assert.equal(cart.modelCatalog, 'remote');
         assert.deepEqual(cart.models, []);
         assert.equal(cart.model, 'sd2.5-route1');
@@ -265,20 +276,20 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
 
         await openSettings();
         await edit('Art remote');
-        await page.locator('#agentFormEndpoint').fill('cart.ravenhash.org');
+        await page.locator('#agentFormEndpoint').fill('ai.ravenhash.org');
         await assertManaged('video');
         await page.locator('#agentFetchedModelSelect').selectOption('sd2.5-route2');
-        const migratedArt = await save('Art remote', 'https://cart.ravenhash.org/v1');
+        const migratedArt = await save('Art remote', 'https://ai.ravenhash.org/v1');
         assert.equal(migratedArt.id, art.id, 'Changing station must edit the original account');
         assert.equal((await saved()).providers.filter(provider => provider.name === 'Art remote').length, 1);
         await page.reload();
         await page.waitForFunction(() => window.__flowCanvasGetModelConfigSnapshot?.().status.origin === 'remote');
         assert.equal(await page.locator('#siteLoginDialog[open]').count(), 0, 'A restored manual API account suppresses startup setup');
-        assert.equal((await saved()).providers.find(provider => provider.id === art.id).endpoint, 'https://cart.ravenhash.org/v1',
+        assert.equal((await saved()).providers.find(provider => provider.id === art.id).endpoint, 'https://ai.ravenhash.org/v1',
             'The migrated account must keep the Cart endpoint after reload');
         await openSettings();
         await edit('Art remote');
-        assert.equal(await page.locator('#agentFormEndpoint').inputValue(), 'https://cart.ravenhash.org/v1',
+        assert.equal(await page.locator('#agentFormEndpoint').inputValue(), 'https://ai.ravenhash.org/v1',
             'Reopening the migrated account must not restore the old station URL');
         await page.locator('#agentApiFormClose').click();
         await fill('Image remote', 'https://ai.ravenhash.org/v1');
@@ -336,7 +347,7 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
         config.models = [videoC];
         await refresh();
         const beforeSelection = await saved();
-        const offerKeys = async () => app.evaluate(({ BrowserWindow, ipcMain }) => {
+        const offerKeys = async (create = false) => app.evaluate(({ BrowserWindow, ipcMain }, create) => {
             const web = BrowserWindow.getAllWindows().find(window => /index\.html|^http:\/\/127\.0\.0\.1:15321\//.test(window.webContents.getURL())).webContents;
             const id = `smoke-selection-${Date.now()}`;
             globalThis.keySelectionReply = new Promise(resolve => {
@@ -346,13 +357,27 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
                 };
                 ipcMain.on('relay-account:complete', complete);
             });
-            web.send('relay-account:select', { id, catalog: { site: 'art', userId: 'smoke-user', username: 'Fixture user', tokens: [
+            web.send('relay-account:select', { id, catalog: { site: create ? 'ai' : 'art', userId: 'smoke-user', username: 'Fixture user', tokens: create ? [] : [
                 { id: '42', name: 'Production Key', maskedKey: 'sk-...1234', enabled: true },
                 { id: '43', name: 'A longer named API Key for a separate creative team', maskedKey: 'sk-...5678', enabled: true },
                 { id: '44', name: 'Disabled Key', maskedKey: 'sk-...9012', enabled: false, reason: '已停用' },
                 { id: '45', name: '<img src=x onerror=alert(1)>', maskedKey: 'sk-...3456', enabled: true }
             ] } });
-        });
+        }, create);
+        await offerKeys(true);
+        const emptyPicker = page.locator('#relayKeyPicker');
+        await emptyPicker.waitFor({ state: 'visible' });
+        assert.equal(await emptyPicker.locator('[data-confirm]').innerText(), '创建画布专用 Key');
+        assert.equal(await emptyPicker.locator('.relay-key-authorization').count(), 1);
+        await emptyPicker.locator('[data-cancel]').click();
+        assert.deepEqual(await app.evaluate(() => globalThis.keySelectionReply), { canceled: true });
+        assert.deepEqual(await saved(), beforeSelection);
+        await offerKeys(true);
+        await emptyPicker.waitFor({ state: 'visible' });
+        await emptyPicker.screenshot({ path: path.join(artifactDir, 'newapi-canvas-key-consent.png') });
+        await emptyPicker.locator('[data-confirm]').click();
+        assert.deepEqual(await app.evaluate(() => globalThis.keySelectionReply), { create: true });
+        assert.deepEqual(await saved(), beforeSelection, 'Creation consent cannot save a Key before the server returns it');
         await offerKeys();
         const picker = page.locator('#relayKeyPicker');
         await picker.waitFor({ state: 'visible' });
@@ -376,8 +401,8 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
         await picker.locator('[data-confirm]').click();
         assert.deepEqual(await app.evaluate(() => globalThis.keySelectionReply), { tokenIds: ['42', '43'] });
         assert.deepEqual(await saved(), beforeSelection, 'The selection response contains IDs only; saving is a separate acknowledged step');
-        const importAccount = async (site, tokenIds = ['42']) => {
-            await app.evaluate(({ BrowserWindow, ipcMain }, { site, tokenIds }) => new Promise((resolve, reject) => {
+        const importAccount = async (site, tokenIds = ['42'], mode = '') => {
+            await app.evaluate(({ BrowserWindow, ipcMain }, { site, tokenIds, mode }) => new Promise((resolve, reject) => {
                 const web = BrowserWindow.getAllWindows().find(window => /index\.html|^http:\/\/127\.0\.0\.1:15321\//.test(window.webContents.getURL())).webContents;
                 const id = `smoke-account-${site}`;
                 const timer = setTimeout(() => { ipcMain.removeListener('relay-account:complete', complete); reject(new Error('Account acknowledgement timeout')); }, 15000);
@@ -387,25 +412,47 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
                     if (result.success) resolve(); else reject(new Error('Account import failed'));
                 };
                 ipcMain.on('relay-account:complete', complete);
-                web.send('relay-account:connect', { id, account: tokenIds.map(tokenId => ({ site, userId: 'smoke-user', username: 'Linked user',
-                    tokenId, tokenName: `Selected ${tokenId}`, apiKey: `sk-${site}LinkedFixture${tokenId}` })) });
-            }), { site, tokenIds });
+                const accounts = tokenIds.map(tokenId => ({ site, userId: 'smoke-user', username: 'Linked user',
+                    tokenId, tokenName: `Selected ${tokenId}`, apiKey: `sk-${site}LinkedFixture${tokenId}` }));
+                web.send('relay-account:connect', { id, account: mode ? { mode, site, userId: 'smoke-user', accounts, tokenIds, unavailableTokens: [] } : accounts });
+            }), { site, tokenIds, mode });
         };
         await app.evaluate(() => { globalThis.apiCatalogSmoke.modelFetchResult = { success: true, models: ['sd2.5-extra'] }; });
         await importAccount('art', ['42', '43']);
         await importAccount('art', ['42', '43']);
-        await importAccount('cart');
+        await importAccount('ai');
         const linked = (await saved()).providers.filter(provider => provider.relayAccount);
         assert.equal(linked.length, 3);
         assert.equal(linked[0].endpoint, 'https://art.ravenhash.org/v1');
         assert.equal(linked[1].endpoint, 'https://art.ravenhash.org/v1');
-        assert.equal(linked[2].endpoint, 'https://cart.ravenhash.org/v1');
+        assert.equal(linked[2].endpoint, 'https://ai.ravenhash.org/v1');
         assert.deepEqual(linked.map(provider => provider.relayAccount.tokenId), ['42', '43', '42']);
         assert.equal(linked[0].modelCatalog, 'remote');
         assert.ok((await saved()).providers.some(provider => provider.id === custom.id), 'Existing custom API is preserved');
         assert.equal(JSON.stringify(requests).includes('LinkedFixture'), false);
         assert.equal(await app.evaluate(() => globalThis.apiCatalogSmoke.fetchModelsCalls), 5, 'Only explicit key imports trigger permission checks');
         assert.ok(linked.every(provider => provider.modelAvailability.models.join(',') === 'sd2.5-extra'));
+        assert.equal(await page.locator('[data-station="art"] [data-station-keys] li').count(), 2);
+        assert.equal(await page.locator('#agentProviderList').getByText('视频站 · Selected 42', { exact: true }).count(), 0,
+            'Website Keys belong in the account panel, not duplicated manual API cards');
+        await app.evaluate(({ BrowserWindow }) => {
+            const web = BrowserWindow.getAllWindows().find(window => /index\.html|^http:\/\/127\.0\.0\.1:15321\//.test(window.webContents.getURL())).webContents;
+            web.send('relay-browser:accounts', { accounts: { ai: { state: 'connected', authenticated: true,
+                userId: 'smoke-user', username: 'Linked user', checkedAt: new Date().toISOString() } } });
+        });
+        await page.locator('[data-station="ai"] [data-station-state]').filter({ hasText: '已登录' }).waitFor();
+        assert.match(await page.locator('[data-station="ai"] [data-station-summary]').innerText(), /已绑定 1 个 Key/);
+        await page.screenshot({ path: path.join(artifactDir, 'site-account-center.png') });
+        const beforeRefresh = (await saved()).revision;
+        await importAccount('ai', ['42'], 'selection');
+        const beforeUnchangedRefresh = (await saved()).revision;
+        assert.ok(beforeUnchangedRefresh >= beforeRefresh);
+        await importAccount('ai', ['42'], 'refresh');
+        assert.equal((await saved()).revision, beforeUnchangedRefresh, 'Unchanged permission checks must not rewrite encrypted configuration');
+        await importAccount('ai', [], 'selection');
+        assert.equal((await saved()).providers.find(provider => provider.id === linked[2].id).relayAccount.enabled, false);
+        assert.ok((await saved()).providers.filter(provider => provider.relayAccount?.site === 'art').every(provider => provider.relayAccount.enabled !== false));
+        assert.match(await page.locator('[data-station="ai"] [data-station-summary]').innerText(), /已绑定 0 个 Key/);
         videoA.catalog.enabled = true;
         videoB.catalog.enabled = true;
         config.models = [videoA, videoB, imageA];
@@ -452,7 +499,7 @@ const config = { schemaVersion: 1, revision: 1, catalogMode: 'remote',
             assert.ok(contrast >= 4.5, `Save button contrast ${contrast} in ${theme}`);
             await form.screenshot({ path: path.join(artifactDir, `api-form-manual-fetch-${theme}.png`) });
         }
-        assert.equal(await app.evaluate(() => globalThis.apiCatalogSmoke.fetchModelsCalls), 9);
+        assert.equal(await app.evaluate(() => globalThis.apiCatalogSmoke.fetchModelsCalls), 11);
         assert.ok(requests.length >= 5, 'Real localhost CONFIG requests must be observed');
         assert.equal(JSON.stringify(requests).includes(fixtureKey), false, 'CONFIG server must never receive API keys');
         assert.ok(requests.every(request => !request.headers.authorization && !request.headers['x-api-key']));

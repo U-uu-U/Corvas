@@ -31,12 +31,13 @@ export function showStatusNotification(message, { kind = 'info', duration = 2200
     if (kind === 'error') {
         host.classList.add('status-error', 'status-dismissible');
         const button = (icon, label) => {
+            const safeIcon = ['copy', 'check', 'close'].includes(icon) ? icon : 'close';
             const element = document.createElement('button');
             element.type = 'button';
             element.className = 'titlebar-status-copy';
             element.title = label;
             element.setAttribute('aria-label', label);
-            element.innerHTML = `<svg class="flow-icon flow-icon-sm" aria-hidden="true"><use href="./icons/flow-icons.svg#icon-${icon}"></use></svg>`;
+            element.innerHTML = `<svg class="flow-icon flow-icon-sm" aria-hidden="true"><use href="./icons/flow-icons.svg#icon-${safeIcon}"></use></svg>`;
             host.appendChild(element);
             return element;
         };

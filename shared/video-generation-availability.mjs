@@ -1,5 +1,5 @@
 // Pause new submissions only. Keep provider records and task recovery available.
-import { isCatalogManaged, findCatalogEntry } from './model-catalog.mjs';
+import { isCatalogManaged, findCatalogEntry, isRetiredProvider } from './model-catalog.mjs';
 const PAUSED_MODELS = {
     'art.ravenhash.org': ['seedance_v2.5-101010', 'seedance_v2.5-301010'],
     'cart.ravenhash.org': ['seedance_v2.5-101010', 'seedance_v2.5-301010'],
@@ -7,6 +7,7 @@ const PAUSED_MODELS = {
 };
 
 export function isVideoGenerationAvailable(provider, config) {
+    if (isRetiredProvider(provider)) return false;
     if (isCatalogManaged(config, provider)) {
         const entry = findCatalogEntry(config, provider);
         return Boolean(entry && entry.catalog.enabled !== false);

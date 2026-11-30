@@ -1,0 +1,97 @@
+.asset-import-progress {
+    position: absolute;
+    left: 16px;
+    bottom: 64px;
+    z-index: 12;
+    width: min(320px, calc(100% - 32px));
+    max-height: min(360px, calc(100% - 128px));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    pointer-events: none;
+}
+
+.asset-import-progress[hidden] { display: none; }
+
+.asset-import-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 24px;
+    align-items: center;
+    gap: 6px 8px;
+    flex: 0 0 auto;
+    padding: 10px 10px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--panel-bg);
+    color: var(--text-primary);
+    box-shadow: 0 3px 14px rgba(0, 0, 0, 0.16);
+    pointer-events: auto;
+    font-size: 12px;
+    letter-spacing: 0;
+}
+
+.asset-import-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.asset-import-status { font-size: 11px; color: var(--text-secondary); }
+
+.asset-import-dismiss {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.asset-import-dismiss:hover { background: var(--hover-bg); color: var(--text-primary); }
+.asset-import-dismiss:focus-visible { outline: 1px solid var(--text-primary); }
+
+.asset-import-track {
+    grid-column: 1 / -1;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--border-color);
+}
+
+.asset-import-track > span {
+    display: block;
+    height: 100%;
+    width: 40%;
+    border-radius: inherit;
+    background: #8fa6be;
+    animation: asset-import-loading 1.2s ease-in-out infinite alternate;
+}
+
+.asset-import-row[data-state="done"] .asset-import-track > span,
+.asset-import-row[data-state="error"] .asset-import-track > span {
+    width: 100%;
+    animation: none;
+    background: #56a879;
+}
+
+.asset-import-row[data-state="error"] .asset-import-track > span { background: #d76c6c; }
+.asset-import-row[data-state="error"] .asset-import-status { color: #d76c6c; }
+.asset-import-row[data-slow="true"] .asset-import-track > span { background: #c69f52; }
+.asset-import-error { grid-column: 1 / -1; color: var(--text-secondary); overflow-wrap: anywhere; line-height: 1.5; }
+
+@keyframes asset-import-loading {
+    from { transform: translateX(0); }
+    to { transform: translateX(150%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .asset-import-track > span { animation: none; }
+}

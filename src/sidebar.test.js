@@ -147,3 +147,64 @@ test('group switches mirror only the selected group tombstones before a save', a
     assert.deepEqual(h.stored.removedFromBoardPaths, h.sidebar.storeData.removedFromBoardPaths);
     assert.deepEqual(h.stored.folderGroups.find(g => g.id === 'b').removedFromBoardPaths, ['C:/b/removed.png']);
 });
+
+test('a pending folder move is cancelled by an outside press, Escape, or closing the sidebar', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const listeners = new Map();
+    const bodyClasses = new Set();
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    globalThis.window = {};
+    globalThis.document = {
+        body: { classList: {
+            add: name => bodyClasses.add(name),
+            remove: name => bodyClasses.delete(name),
+            contains: name => bodyClasses.has(name),
+            toggle: (name, force) => (force ? bodyClasses.add(name) : bodyClasses.delete(name))
+        } },
+        getElementById: () => null,
+        addEventListener: (type, listener, options) => listeners.set(type, [...(listeners.get(type) || []), { listener, options }])
+    };
+    t.after(() => {
+        if (previousWindow === undefined) delete globalThis.window;
+        else globalThis.window = previousWindow;
+        if (previousDocument === undefined) delete globalThis.document;
+        else globalThis.document = previousDocument;
+    });
+    const target = inGroupMenu => ({ closest: selector => (inGroupMenu && selector === '.group-ctx-menu' ? {} : null) });
+    const [insideSidebar, groupMenu, canvas] = [target(false), target(true), target(false)];
+    let renders = 0;
+    const sidebar = Object.assign(Object.create(SidebarManager.prototype), {
+        storeData: { folderGroups: [{ id: 'a', folders: ['C:/a'] }], activeGroupId: 'a' }, listeners: {}, pendingMove: null,
+        dom: { sidebar: { addEventListener() {}, contains: node => node === insideSidebar } },
+        renderGroups() { renders += 1; }
+    });
+    sidebar.bindEvents();
+    const fire = (type, event) => listeners.get(type).forEach(({ listener }) => listener(event));
+    const begin = () => sidebar.beginMoveToFolder({ itemIds: ['x'], filePaths: ['C:/a/x.png'], mode: 'copy' });
+    // Canvas widgets stop pointerdown propagation, so the cancel has to run in the capture phase.
+    assert.equal(listeners.get('pointerdown')[0].options, true);
+
+    begin();
+    assert.equal(bodyClasses.has('folder-move-pending'), true);
+    fire('pointerdown', { target: insideSidebar });
+    fire('pointerdown', { target: groupMenu });
+    assert.ok(sidebar.pendingMove, 'presses inside the sidebar or its group menu keep choosing a target');
+    const rendersBeforeCancel = renders;
+    fire('pointerdown', { target: canvas });
+    assert.equal(sidebar.pendingMove, null);
+    assert.equal(bodyClasses.has('folder-move-pending'), false);
+    // Re-rendering drops the GSAP-expanded accordions, so hovered groups fold back up.
+    assert.equal(renders, rendersBeforeCancel + 1);
+
+    begin();
+    fire('keydown', { key: 'Enter' });
+    assert.ok(sidebar.pendingMove);
+    fire('keydown', { key: 'Escape' });
+    assert.equal(sidebar.pendingMove, null);
+
+    begin();
+    fire('toggle-folder-groups');
+    assert.equal(bodyClasses.has('sidebar-closed'), true);
+    assert.equal(sidebar.pendingMove, null);
+});

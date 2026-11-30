@@ -7,6 +7,7 @@ const { tools, callTool } = createCorvasMcp();
 let inputBuffer = Buffer.alloc(0);
 let stdinEnded = false;
 const pendingMessages = new Set();
+const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 process.stdin.on('data', chunk => {
     inputBuffer = Buffer.concat([inputBuffer, chunk]);
@@ -38,6 +39,11 @@ process.stdin.on('end', () => {
 
 function readMessages() {
     const messages = [];
+    if (inputBuffer.length > MAX_MESSAGE_BYTES) {
+        inputBuffer = Buffer.alloc(0);
+        send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds size limit' } });
+        return messages;
+    }
     while (inputBuffer.length > 0) {
         if (/^Content-Length:/i.test(inputBuffer.toString('ascii', 0, 15))) {
             const headerEnd = inputBuffer.indexOf('\r\n\r\n');
@@ -49,12 +55,21 @@ function readMessages() {
                 return messages;
             }
             const length = Number(lengthMatch[1]);
+            if (!Number.isSafeInteger(length) || length > MAX_MESSAGE_BYTES) {
+                inputBuffer = Buffer.alloc(0);
+                send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message Content-Length exceeds limit' } }, 'content-length');
+                return messages;
+            }
             const bodyStart = headerEnd + 4;
             const bodyEnd = bodyStart + length;
             if (inputBuffer.length < bodyEnd) return messages;
             const raw = inputBuffer.slice(bodyStart, bodyEnd).toString('utf8');
             inputBuffer = inputBuffer.slice(bodyEnd);
-            messages.push({ message: JSON.parse(raw), framing: 'content-length' });
+            try {
+                messages.push({ message: JSON.parse(raw), framing: 'content-length' });
+            } catch {
+                send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 'content-length');
+            }
             continue;
         }
 
@@ -62,7 +77,13 @@ function readMessages() {
         if (newline < 0) return messages;
         const line = inputBuffer.slice(0, newline).toString('utf8').trim();
         inputBuffer = inputBuffer.slice(newline + 1);
-        if (line) messages.push({ message: JSON.parse(line), framing: 'jsonl' });
+        if (line) {
+            try {
+                messages.push({ message: JSON.parse(line), framing: 'jsonl' });
+            } catch {
+                send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 'jsonl');
+            }
+        }
     }
     return messages;
 }

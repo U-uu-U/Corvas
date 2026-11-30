@@ -13,6 +13,8 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       UPSTREAM: http://38.76.169.86:8080
+      # The upstream now exposes the public model under this exact name.
+      UPSTREAM_MODEL: b_seedance_v2.0
     volumes:
       - ./adapter.py:/app/adapter.py:ro
     networks: [relay-network]

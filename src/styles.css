@@ -8,6 +8,10 @@
     --accent: #777c85;
     --accent-hover: #8f949d;
     --hover-bg: rgba(255, 255, 255, 0.05);
+    --accent-strong: #555963;
+    --accent-readable: #555963;
+    --accent-foreground: #ffffff;
+    --accent-strong-foreground: #ffffff;
     --scrollbar-thumb: rgba(119, 124, 133, 0.72);
     --scrollbar-thumb-hover: var(--accent-hover);
     --canvas-grid-dot: rgba(255, 255, 255, 0.11);
@@ -526,6 +530,8 @@ body.sidebar-closed .sidebar {
     transition: all 0.2s ease;
     overflow: hidden;
     /* 防止展开项的边际溢出 */
+    flex-shrink: 0;
+    /* 组多时让列表滚动，而不是把每张卡片压扁裁掉内容 */
 }
 
 /* 当鼠标移上去或者激活时，外框变化 */

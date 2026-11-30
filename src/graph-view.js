@@ -220,6 +220,24 @@ export class GraphView {
         this.portLayer.batchDraw();
     }
 
+    refreshPortTheme() {
+        this.portShapes.forEach(entries => {
+            entries.forEach(entry => {
+                entry.body.fill(portThemeColor('canvas-port-bg', '#1a1b1d'));
+                entry.body.stroke(entry.hovered
+                    ? portColor(entry.port.dataType)
+                    : portThemeColor('canvas-port-border', '#686b71'));
+                const crossColor = portThemeColor(
+                    entry.hovered ? 'canvas-node-text' : 'canvas-node-muted',
+                    entry.hovered ? '#f1f2f3' : '#a3a6ac'
+                );
+                entry.horizontal.stroke(crossColor);
+                entry.vertical.stroke(crossColor);
+            });
+        });
+        this.portLayer.batchDraw();
+    }
+
     _viewportWorldBounds() {
         const scale = this.canvas.stage.scaleX() || 1;
         const position = this.canvas.stage.position();
@@ -290,7 +308,9 @@ export class GraphView {
                     listening: false
                 });
                 shape.add(hit, body, horizontal, vertical);
+                const entry = { shape, port, side, body, horizontal, vertical, hovered: false };
                 shape.on('mouseenter', () => {
+                    entry.hovered = true;
                     shape.opacity(1);
                     body.radius(PORT_RADIUS + 1.5);
                     body.stroke(portColor(port.dataType));
@@ -300,6 +320,7 @@ export class GraphView {
                     this.portLayer.batchDraw();
                 });
                 shape.on('mouseleave', () => {
+                    entry.hovered = false;
                     shape.opacity(this._portOpacity(nodeId, port.name, side));
                     body.radius(PORT_RADIUS);
                     body.stroke(portThemeColor('canvas-port-border', '#686b71'));
@@ -313,7 +334,7 @@ export class GraphView {
                     this._beginDrag(nodeId, port, side);
                 });
                 this.portLayer.add(shape);
-                entries.push({ shape, port, side });
+                entries.push(entry);
             });
         };
 

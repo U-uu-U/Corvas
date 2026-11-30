@@ -1,9 +1,10 @@
 const { normalizeErrorSubmission, sanitizeErrorReport, classifyErrorReportSite } = require('../shared/error-report-contract.cjs');
+const { DEFAULT_ERROR_REPORT_URL } = require('../shared/edition-profile.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const ERROR_REPORT_URL = 'https://artconfig.ravenhash.org/error-reports';
+const ERROR_REPORT_URL = DEFAULT_ERROR_REPORT_URL;
 const MAX_REPORT_BYTES = 2 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 16 * 1024;
 const SUBMISSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,7 +54,7 @@ function errorReportContext(entry = {}) {
         projectId: data.projectId,
         nodeId: data.nodeId,
         model: data.model,
-        site: ['art', 'cart'].includes(data.site) ? data.site : 'unknown',
+        site: ['vids', 'art', 'ai', 'cart'].includes(data.site) ? data.site : 'unknown',
         time: entry.time || data.updatedAt,
         event: entry.event,
         error: typeof data.error === 'string' ? data.error : error.message,

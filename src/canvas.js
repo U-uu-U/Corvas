@@ -79,6 +79,7 @@ import { formatModelSalePrice } from '../shared/model-presentation.mjs';
 import { appendGenerationHealth } from './generation-health-indicator.js';
 import { getThemeColor } from './theme.js';
 import { showStatusNotification } from './status-notification.js';
+import { AssetImportProgress } from './asset-import-progress.js';
 import { ICONAMOON_GLYPHS } from './iconamoon-glyphs.js';
 import { readUiScaleLimit, normalizeUiScaleLimit, UI_SCALE_LIMIT_CHANGED } from './canvas-ui-scale.js';
 import {
@@ -494,6 +495,7 @@ export class CanvasManager {
                     if (displayNode) this._styleMediaSurface(item.data, displayNode);
                 }
             });
+            this.graphView?.refreshPortTheme();
             this.graphView?.renderAllPorts();
             this.graphView?.sync();
             this.syncBackground();
@@ -3600,79 +3602,134 @@ export class CanvasManager {
                     }
                     setTimeout(() => finish(), 350);
                 }));
-            let imageUrls = collectDroppedImageUrls(e.dataTransfer);
+            const imageUrls = collectDroppedImageUrls(e.dataTransfer);
             const files = Array.from(e.dataTransfer.files || []);
-            const dropPosition = { offsetX: e.offsetX, offsetY: e.offsetY };
-            const inMemoryFiles = files
-                .filter(file => !file.path && file.size > 0 && /^image\//i.test(file.type))
-                .map(file => ({
-                    name: file.name,
-                    type: file.type,
-                    dataPromise: file.arrayBuffer()
-                }));
-            const targetDir = this._getDefaultSaveFolder();
-            if (stringItemPromises.length > 0) {
-                const stringPayloads = await Promise.all(stringItemPromises);
-                imageUrls = [...new Set([
-                    ...imageUrls,
-                    ...collectDroppedImageUrls(null, stringPayloads)
-                ])];
-            }
-            console.log('[Canvas] drop candidates:', imageUrls, 'files:', files.length);
+            const rect = this.container.getBoundingClientRect();
+            const dropPosition = { offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top };
+            await this._importDroppedAssets({ files, imageUrls, stringItemPromises, dropPosition });
+        });
+    }
 
-            let lastRemoteError = '';
-            let importedFileCount = 0;
-            if (imageUrls.length > 0) {
-                this._showCanvasStatus('正在导入网页图片...');
-                for (const imageUrl of imageUrls.slice(0, 12)) {
-                    const result = await window.flowCanvas.image.downloadFromUrl(imageUrl, targetDir);
-                    if (result?.success) {
-                        this._addCapturedFile(result.filePath, dropPosition);
-                        this._showCanvasStatus('网页图片已加入画板');
-                        return;
-                    }
-                    lastRemoteError = result?.error || '下载失败';
-                    console.warn('[Canvas] Dropped image candidate failed:', imageUrl, lastRemoteError);
-                }
-            }
+    _startFileImport(name) {
+        this._assetImportProgress ||= new AssetImportProgress(this.container.parentElement);
+        return this._assetImportProgress.start(name);
+    }
 
-            if (files.length > 0) {
-                for (let i = 0; i < files.length; i++) {
-                    const file = files[i];
-                    if (file.path) {
-                        const result = await this._archiveLocalDroppedFile(file.path, targetDir);
-                        if (result?.success) {
-                            this._addCapturedFile(result.filePath, dropPosition);
-                            importedFileCount += 1;
-                        } else {
-                            console.error('[Canvas] 归档本地文件失败:', result?.error);
-                            this._addCapturedFile(file.path, dropPosition);
-                            importedFileCount += 1;
-                        }
-                    }
-                }
-                for (const file of inMemoryFiles) {
-                    if (window.flowCanvas?.image?.saveDroppedFile) {
-                        const result = await window.flowCanvas.image.saveDroppedFile({
-                            name: file.name,
-                            type: file.type,
-                            data: await file.dataPromise
-                        }, targetDir);
-                        if (result?.success) {
-                            this._addCapturedFile(result.filePath, dropPosition);
-                            importedFileCount += 1;
-                        }
-                        lastRemoteError = result?.error || lastRemoteError;
-                    }
-                }
-            }
-            if (importedFileCount > 0) {
-                this._showCanvasStatus(`${importedFileCount} 个素材已加入画板`);
+    _trackFileImport(data, task) {
+        const item = data && this.items.get(data.id);
+        if (!item) {
+            task.finish('素材未能加入画布');
+            return;
+        }
+        if (item.loaded || item.data.kind === 'op') {
+            task.finish();
+            return;
+        }
+        if (item.loadError) {
+            task.finish(item.loadErrorMessage || '素材预览加载失败');
+            return;
+        }
+        item.importTasks ||= new Set();
+        item.importTasks.add(task);
+        task.update(item.loading ? '正在加载预览' : '等待加载预览');
+        this._queueContentLoad(item, this.resourceSaverMode, true);
+        this._drainContentLoadQueue();
+    }
+
+    _finishFileImports(item, error = '', label = '已载入') {
+        for (const task of item.importTasks || []) task.finish(error, label);
+        delete item.importTasks;
+    }
+
+    async _importDroppedAssets({ files = [], imageUrls = [], stringItemPromises = [], dropPosition }) {
+        const generation = this._renderGeneration;
+        const projectId = this.storeData.activeGroupId;
+        const targetDir = this._getDefaultSaveFolder();
+        const tasks = files.length
+            ? files.map(file => this._startFileImport(file.name || String(file.path || '').split(/[\\/]/).pop() || '未命名素材'))
+            : [];
+        const isCurrent = () => generation === this._renderGeneration && projectId === this.storeData.activeGroupId;
+        const abandon = () => tasks.forEach(task => task.remove());
+        const land = (filePath, task) => {
+            if (!isCurrent()) { abandon(); return false; }
+            const data = this._addCapturedFile(filePath, dropPosition);
+            this._trackFileImport(data, task);
+            return Boolean(data);
+        };
+        let importedFileCount = 0;
+        let failedFileCount = 0;
+        let remoteError = '';
+        if (stringItemPromises.length) {
+            const payloads = await Promise.all(stringItemPromises);
+            imageUrls = [...new Set([...imageUrls, ...collectDroppedImageUrls(null, payloads)])];
+        }
+        if (!isCurrent()) { abandon(); return; }
+        if (!files.length) {
+            if (!imageUrls.length) {
+                this._showCanvasStatus('拖拽数据中没有可用图片');
                 return;
             }
-            const typeHint = dropTypes.length > 0 ? `（${dropTypes.join(', ')}）` : '';
-            this._showCanvasStatus(`网页图片导入失败${lastRemoteError ? `：${lastRemoteError}` : `：拖拽数据中没有可用图片${typeHint}`}`, 0, 'error');
-        });
+            tasks.push(this._startFileImport('网页图片'));
+        }
+
+        // Web URLs are alternative sources for one image, not separate assets.
+        if (imageUrls.length && files.length <= 1 && !files[0]?.path) {
+            tasks[0].update('正在下载素材');
+            for (const imageUrl of imageUrls.slice(0, 12)) {
+                try {
+                    const result = await window.flowCanvas.image.downloadFromUrl(imageUrl, targetDir);
+                    if (!isCurrent()) { abandon(); return; }
+                    if (result?.success && result.filePath) {
+                        land(result.filePath, tasks[0]);
+                        return;
+                    }
+                    remoteError = result?.error || '下载失败';
+                } catch (error) {
+                    remoteError = error?.message || '下载失败';
+                }
+                if (!isCurrent()) { abandon(); return; }
+            }
+        }
+
+        for (let index = 0; index < files.length; index++) {
+            if (!isCurrent()) { abandon(); return; }
+            const file = files[index];
+            const task = tasks[index];
+            try {
+                let filePath;
+                if (file.path) {
+                    if (!mediaPolicy.isBoardMediaFile(file.path)) throw new Error('画布仅支持图片、视频和音频素材');
+                    task.update('正在读取素材');
+                    let result;
+                    try { result = await this._archiveLocalDroppedFile(file.path, targetDir); }
+                    catch (error) { result = { error: error?.message }; }
+                    filePath = result?.success ? result.filePath : file.path;
+                } else if (file.size > 0 && /^image\//i.test(file.type) && window.flowCanvas?.image?.saveDroppedFile) {
+                    task.update('正在读取素材');
+                    const data = await file.arrayBuffer();
+                    if (!isCurrent()) { abandon(); return; }
+                    task.update('正在保存素材');
+                    const result = await window.flowCanvas.image.saveDroppedFile({ name: file.name, type: file.type, data }, targetDir);
+                    if (!result?.success) throw new Error(result?.error || '素材保存失败');
+                    filePath = result.filePath;
+                } else {
+                    throw new Error(remoteError || '没有可用图片或本地素材路径');
+                }
+                if (!isCurrent()) { abandon(); return; }
+                if (land(filePath, task)) importedFileCount += 1;
+                else failedFileCount += 1;
+            } catch (error) {
+                if (!isCurrent()) { abandon(); return; }
+                task.finish(error?.message || '素材导入失败');
+                failedFileCount += 1;
+            }
+        }
+        if (!files.length) tasks[0].finish(remoteError || '拖拽数据中没有可用图片');
+        if (importedFileCount) {
+            this._showCanvasStatus(failedFileCount
+                ? `${importedFileCount} 个素材已加入画板，${failedFileCount} 个导入失败`
+                : `${importedFileCount} 个素材已加入画板`);
+        }
     }
 
     _forEachNode(callback) {
@@ -3970,7 +4027,9 @@ export class CanvasManager {
         if (dropEvent || options.manualRestore) {
             this.emit('manualFileImport', filePath);
         }
-        if (this._hasFilePath(filePath)) return;
+        if (this._hasFilePath(filePath)) {
+            return this._findItemByFilePath(filePath)?.data;
+        }
 
         // 计算放置坐标
         let x = 0, y = 0;
@@ -3997,6 +4056,7 @@ export class CanvasManager {
         this._createCard(data);
         this._scheduleCullCheck(); // 新卡片创建后补加载内容
         this.emit('capturedFile', data); // 通知 main.js 保存到 store
+        return data;
     }
 
     _selectionHasPlan(selection = this.selectedItems) {
@@ -4281,6 +4341,7 @@ export class CanvasManager {
 
     // ── 清空画布上所有卡片（用于切换文件夹组） ──
     clearAll(options = {}) {
+        this._assetImportProgress?.clear();
         this._activeCanvasPanStop?.(null, { commit: false });
         // 生成面板必须在清空之前关闭：它捕获的是打开时刻的 data 对象，
         // 而调用方（撤销/重做、切换文件夹组）会用快照深拷贝替换 storeData.items，
@@ -4310,6 +4371,7 @@ export class CanvasManager {
         this.items.forEach(item => {
             clearTimeout(item.hoverTimer);
             item.hoverTimer = null;
+            delete item.importTasks;
             this._unloadContent(item);
             if (item.group) item.group.destroy();
         });
@@ -5350,15 +5412,7 @@ export class CanvasManager {
         if (rect.right > window.innerWidth) menu.style.left = `${window.innerWidth - rect.width - 10}px`;
         if (rect.bottom > window.innerHeight) menu.style.top = `${window.innerHeight - rect.height - 10}px`;
 
-        setTimeout(() => {
-            const close = (event) => {
-                if (!menu.contains(event.target)) {
-                    this._removePlanContextMenu();
-                    document.removeEventListener('mousedown', close);
-                }
-            };
-            document.addEventListener('mousedown', close);
-        }, 0);
+        this._bindPlanContextMenuDismiss(menu);
     }
 
     addEmptyMediaNode(mediaType = 'image', pos = null) {
@@ -11271,8 +11325,13 @@ export class CanvasManager {
         const mediaType = resolveGeneratorResultMediaType(output, filePath);
         const x = entry.group.x();
         const y = entry.group.y();
-        const width = Math.max(1, Number(sourceItem.width) || Number(resultItem.width) || IMAGE_DEFAULT_WIDTH);
-        const height = Math.max(1, Number(sourceItem.height) || Number(resultItem.height) || IMAGE_DEFAULT_WIDTH);
+        const { width, height } = resolveGenerationDisplaySize({
+            referenceSize: {
+                width: Math.max(1, Number(sourceItem.width) || Number(resultItem.width) || IMAGE_DEFAULT_WIDTH),
+                height: Math.max(1, Number(sourceItem.height) || Number(resultItem.height) || IMAGE_DEFAULT_WIDTH)
+            },
+            resultSize: resultItem
+        });
         const mediaData = {
             ...resultItem,
             ...(sourceItem.displayName ? { displayName: sourceItem.displayName } : {}),
@@ -12927,15 +12986,7 @@ export class CanvasManager {
         if (rect.right > window.innerWidth) menu.style.left = `${window.innerWidth - rect.width - 10}px`;
         if (rect.bottom > window.innerHeight) menu.style.top = `${window.innerHeight - rect.height - 10}px`;
 
-        setTimeout(() => {
-            const close = (event) => {
-                if (!menu.contains(event.target)) {
-                    this._removePlanContextMenu();
-                    document.removeEventListener('mousedown', close);
-                }
-            };
-            document.addEventListener('mousedown', close);
-        }, 0);
+        this._bindPlanContextMenuDismiss(menu);
     }
 
     _showPlanConnectionMenu(e, { plan, rowId, reference, kind, target }) {
@@ -12991,18 +13042,30 @@ export class CanvasManager {
         if (rect.right > window.innerWidth) menu.style.left = `${window.innerWidth - rect.width - 10}px`;
         if (rect.bottom > window.innerHeight) menu.style.top = `${window.innerHeight - rect.height - 10}px`;
 
-        setTimeout(() => {
-            const close = (event) => {
-                if (!menu.contains(event.target)) {
-                    this._removePlanContextMenu();
-                    document.removeEventListener('mousedown', close);
-                }
+        this._bindPlanContextMenuDismiss(menu);
+    }
+
+    _bindPlanContextMenuDismiss(menu) {
+        this._planContextMenuCleanup?.();
+        let active = true;
+        let close = null;
+        const timer = setTimeout(() => {
+            if (!active || !menu.isConnected) return;
+            close = (event) => {
+                if (!menu.contains(event.target)) this._removePlanContextMenu();
             };
             document.addEventListener('mousedown', close);
         }, 0);
+        this._planContextMenuCleanup = () => {
+            active = false;
+            clearTimeout(timer);
+            if (close) document.removeEventListener('mousedown', close);
+        };
     }
 
     _removePlanContextMenu() {
+        this._planContextMenuCleanup?.();
+        this._planContextMenuCleanup = null;
         document.querySelectorAll('.plan-context-menu').forEach(menu => menu.remove());
     }
 
@@ -14617,7 +14680,7 @@ export class CanvasManager {
                 <div class="plan-editor-table-wrap">
                     <table class="plan-editor-table">
                         <thead>
-                            <tr>${plan.columns.map(column => `<th style="min-width:${column.width}px">${escapeHtml(column.label)}</th>`).join('')}<th class="plan-row-actions"></th></tr>
+                            <tr>${plan.columns.map(column => `<th style="min-width:${Math.max(40, Math.min(2000, Number(column.width) || 120))}px">${escapeHtml(column.label)}</th>`).join('')}<th class="plan-row-actions"></th></tr>
                         </thead>
                         <tbody></tbody>
                     </table>
@@ -14965,12 +15028,14 @@ export class CanvasManager {
      */
     _loadContent(item, useThumbnail) {
         if (item.data?.kind === 'op') return;
+        for (const task of item.importTasks || []) task.update('正在加载预览');
         const fileType = this._getItemMediaType(item.data);
         if (!item.data.filePath) {
             item.loading = false;
             item.loaded = true;
             item.loadError = false;
             this._completeContentLoad(item);
+            this._finishFileImports(item);
             return;
         }
         const isGif = String(item.data.filePath || '').toLowerCase().endsWith('.gif');
@@ -15298,6 +15363,7 @@ export class CanvasManager {
         item.loadError = false;
         item.loadErrorMessage = '';
         this._completeContentLoad(item);
+        this._finishFileImports(item);
         return true;
     }
 
@@ -15318,6 +15384,7 @@ export class CanvasManager {
             item.loadError = false;
             item.loadErrorMessage = '';
             this._completeContentLoad(item);
+            this._finishFileImports(item);
             item.group.getLayer()?.batchDraw();
             return false;
         }
@@ -15325,6 +15392,7 @@ export class CanvasManager {
         item.loadError = true;
         this._markFallbackLoadError(item, message);
         this._completeContentLoad(item);
+        this._finishFileImports(item, message);
         item.group.getLayer()?.batchDraw();
         return true;
     }
@@ -15397,7 +15465,9 @@ export class CanvasManager {
         const savedH = Number(data.height) || 0;
         const targetW = savedW || defaultWidth;
         const targetH = savedH > 0 ? savedH : (targetW / aspect);
-        return { width: targetW, height: targetH };
+        return data.generation?.nodeType === 'image'
+            ? resolveGenerationDisplaySize({ referenceSize: { width: targetW, height: targetH }, resultSize: { width: naturalWidth, height: naturalHeight } })
+            : { width: targetW, height: targetH };
     }
 
     _storeResolvedMediaSize(item, width, height) {
@@ -16108,6 +16178,7 @@ export class CanvasManager {
     removeItemById(id) {
         const item = this.items.get(id);
         if (item) {
+            this._finishFileImports(item, '', '已移除');
             // Deleting a node must not invalidate other nodes sharing its source file.
             this._removePersistentTextEditor(id);
             if (this._activeImageCrop?.itemId === id) this._closeImageCrop({ silent: true });

@@ -104,7 +104,7 @@ test('video reference tiers preserve token billing and ambiguous labels keep a r
     assert.equal(formatModelSalePrice(pricing, { resolution: '720p', hasVideoReference: false }), '¥20.00/百万 Token');
     assert.equal(formatModelSalePrice(pricing, { resolution: '1080p', hasVideoReference: true }), '¥15.00/百万 Token');
     assert.equal(formatModelSalePrice(pricing, { hasVideoReference: true }), '¥10.00-15.00/百万 Token');
-    assert.equal(formatModelSalePriceDetails(pricing), '新站售价\n720p 无参考视频：¥20.00/百万 Token\n720p 有参考视频：¥10.00/百万 Token\n1080p 无参考视频：¥30.00/百万 Token\n1080p 有参考视频：¥15.00/百万 Token\n实际按生成 Token 计费');
+    assert.equal(formatModelSalePriceDetails(pricing), '已退役站点售价\n720p 无参考视频：¥20.00/百万 Token\n720p 有参考视频：¥10.00/百万 Token\n1080p 无参考视频：¥30.00/百万 Token\n1080p 有参考视频：¥15.00/百万 Token\n实际按生成 Token 计费');
     pricing.prices.push({ label: '特殊条件', amount: 40, unit: 'million_tokens' });
     assert.equal(formatModelSalePrice(pricing, { resolution: '720p', hasVideoReference: true }), '¥10.00-40.00/百万 Token');
     assert.equal(formatModelSalePrice({ ...siteSale(), prices: [

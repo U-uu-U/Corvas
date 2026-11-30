@@ -18,9 +18,11 @@ const { MediaProcessor, mediaToolPaths } = require('./media-processor.cjs');
 const { fetchPublicMedia } = require('./public-media-download.cjs');
 const { saveGenerationTrace } = require('./generation-trace-store');
 const { ApiConfigStore } = require('./api-config-store');
-const { fetchModelConfig } = require('./model-config-service.cjs');
+const { fetchModelConfig, createEffectiveModelConfigReader } = require('./model-config-service.cjs');
+const { AccountConfigService } = require('./account-config-service.cjs');
 const { DEFAULT_MCP_CONFIG } = require('../shared/plan-service-core.cjs');
 const { mapLocalError } = require('../shared/public-api-error.cjs');
+const siteProbe = require('../shared/site-probe.cjs');
 const { normalizePublicDetail } = require('../shared/public-error-detail.cjs');
 const { HunyuanAccounts, partitionFor } = require('./hunyuan-accounts.cjs');
 const { launchHunyuanBrowser } = require('./hunyuan-browser-process.cjs');
@@ -31,6 +33,7 @@ const { WorkflowService } = require('./workflow-service.cjs');
 const { BlenderDesktop } = require('./blender-desktop.cjs');
 const { BlenderWorkbench } = require('./blender-workbench.cjs');
 const { CreativeWebApps } = require('./creative-web-apps.cjs');
+const { ApplicationCenter } = require('./application-center.cjs');
 const { RelayBrowser } = require('./relay-browser.cjs');
 const { createRelayImporter } = require('./relay-browser-import.cjs');
 const { relaySite } = require('./relay-browser-contract.cjs');
@@ -38,6 +41,7 @@ const { createStartupGate, MAX_DISPLAY_MS } = require('./startup-gate.cjs');
 const { BOARD_MEDIA_EXTENSIONS, isBoardMediaFile } = require('../shared/board-media-policy.cjs');
 const { RelayAccountDelivery } = require('./relay-account-link.cjs');
 const relayAccountDelivery = new RelayAccountDelivery();
+const accountCommandDelivery = new RelayAccountDelivery({ timeout: 30000 });
 
 const IS_MAC = process.platform === 'darwin';
 const IS_WINDOWS = process.platform === 'win32';
@@ -71,6 +75,7 @@ let hunyuanRhinoWorkflow = null;
 let rhinoWorkbench = null;
 let blenderWorkbench = null;
 let creativeWebApps = null;
+let applicationCenter = null;
 let relayBrowser = null;
 let mediaPreviewWasFullScreen = null;
 let mediaAccess = null;
@@ -165,6 +170,7 @@ require('./diagnostics-electron.cjs').installDiagnostics({
     getSecrets: () => {
         const keys = (apiConfigStore?.load()?.config?.providers || []).map(provider => provider.apiKey).filter(Boolean);
         try { keys.push(...(agentServices?.runtime?.getSecrets?.() || [])); } catch { /* Runtime may still be initializing. */ }
+        try { if (relayBrowser?.capturedAuth) keys.push(...relayBrowser.capturedAuth.values()); } catch { /* Relay browser may be uninitialized. */ }
         return keys;
     }
 });
@@ -406,6 +412,9 @@ function createSplashWindow() {
         }
     });
     splashWindow = nextSplashWindow;
+    nextSplashWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    nextSplashWindow.webContents.on('will-navigate', event => event.preventDefault());
+    nextSplashWindow.webContents.on('will-attach-webview', event => event.preventDefault());
     startupRevealRequested = false;
     const requestReveal = () => { startupRevealRequested = true; startupReveal?.(); };
     const gate = createStartupGate({ onReveal: requestReveal });
@@ -660,6 +669,8 @@ async function initServices() {
 
     flowCanvasBridge = new FlowCanvasBridge({
         store,
+        userDataDir: app.getPath('userData'),
+        securityPolicy: readMcpServerSettings(),
         recoveryDirectory: path.join(app.getPath('userData'), 'data', 'generation-recovery'),
         getDefaultSaveFolder: getBoardDefaultSaveFolder,
         getFallbackSaveDir: getSaveDir,
@@ -694,11 +705,26 @@ async function initServices() {
     const { createAgentServices } = require('./agent-services.cjs');
     agentServices = await createAgentServices({ store, bridge: flowCanvasBridge, apiConfigStore,
         dataDir: path.join(app.getPath('userData'), 'data'), getSaveDir, getMainWindow: () => mainWindow, BrowserWindow, net, safeStorage });
+    agentServices.handoff.getApplicationCenter = getApplicationCenter;
+    const accounts = new AccountConfigService({
+        loadConfig: () => {
+            const result = apiConfigStore.load();
+            if (!result.success) throw new Error('API configuration unavailable');
+            return result.config || { revision: 0, providers: [], globalConfig: {} };
+        },
+        loadModelConfig: createEffectiveModelConfigReader({ getMainWindow: () => mainWindow }),
+        fetchModels: fetchModelList,
+        commit: async command => {
+            await accountCommandDelivery.request(mainWindow?.webContents, 'api-config:command', { command }, 30000);
+            return { success: true };
+        }
+    });
+    flowCanvasBridge.setAccountExecutor((name, input) => accounts.execute(name, input));
     const workflows = new WorkflowService({ directory: path.join(app.getPath('userData'), 'data'),
         getAccounts: getHunyuanAccounts, getWorkflow: () => { getHunyuanAccounts(); return hunyuanRhinoWorkflow; },
         getRuntime: () => agentServices.runtime });
     flowCanvasBridge.workflowExecutor = (name, input) => workflows.execute(name, input);
-    if (readMcpServerEnabled()) flowCanvasBridge.start({ ...mcpConfig, enabled: true });
+    if (readMcpServerEnabled()) startMcpServer({ ...mcpConfig, enabled: true });
     else flowCanvasBridge.port = Number(mcpConfig.port) || DEFAULT_MCP_CONFIG.port;
 
     const activeGroup = (boardData.folderGroups || []).find(group => group.id === boardData.activeGroupId);
@@ -1566,36 +1592,70 @@ for (const action of ['list', 'save', 'remove', 'test']) {
     });
 }
 
+const { normalizeMcpSecuritySettings, generateAuthToken } = require('../shared/mcp-security-policy.cjs');
+
 // Kept outside board.json: renderer board saves carry a full `mcp` copy and would revert the switch.
 function mcpServerSettingsPath() {
     return path.join(app.getPath('userData'), 'data', 'mcp-server.json');
 }
+function readMcpServerSettings() {
+    let raw = {};
+    try { raw = JSON.parse(fs.readFileSync(mcpServerSettingsPath(), 'utf-8')); } catch { raw = {}; }
+    const enabled = raw && typeof raw.enabled === 'boolean'
+        ? raw.enabled
+        : (store?.load()?.mcp?.enabled !== false);
+    const security = normalizeMcpSecuritySettings(raw);
+    return { enabled, ...security };
+}
+function writeMcpServerSettings(patch = {}, { rotateToken = false } = {}) {
+    const current = readMcpServerSettings();
+    const enabled = typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled;
+    const securityInput = rotateToken
+        ? { ...current, ...patch, authToken: generateAuthToken() }
+        : patch;
+    const security = normalizeMcpSecuritySettings(securityInput, current);
+    const next = { enabled, ...security };
+    const target = mcpServerSettingsPath();
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    return next;
+}
 function readMcpServerEnabled() {
-    try { return JSON.parse(fs.readFileSync(mcpServerSettingsPath(), 'utf-8')).enabled !== false; }
-    catch { return store?.load()?.mcp?.enabled !== false; }
+    return readMcpServerSettings().enabled;
 }
 function writeMcpServerEnabled(enabled) {
-    fs.mkdirSync(path.dirname(mcpServerSettingsPath()), { recursive: true });
-    fs.writeFileSync(mcpServerSettingsPath(), JSON.stringify({ enabled: enabled === true }, null, 2), 'utf-8');
+    return writeMcpServerSettings({ enabled: enabled === true });
 }
 function mcpServerStatus() {
     const bridge = flowCanvasBridge;
+    const settings = readMcpServerSettings();
     const port = bridge?.port || DEFAULT_MCP_CONFIG.port;
     return {
-        enabled: readMcpServerEnabled(),
+        enabled: settings.enabled,
         running: Boolean(bridge?.server?.listening),
         url: `http://127.0.0.1:${port}/mcp`,
         port,
         windowVisible: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
         boardToolsReady: bridge?.boardToolsReady === true,
-        error: bridge?.lastListenError || null
+        error: bridge?.lastListenError || null,
+        accessMode: settings.accessMode,
+        permissions: settings.permissions,
+        hasAuthToken: Boolean(settings.authToken)
     };
 }
-async function startMcpServer() {
+async function startMcpServer(overrideConfig = null) {
     const bridge = flowCanvasBridge;
+    const settings = readMcpServerSettings();
+    bridge.setSecurityPolicy?.(settings);
     const data = store.load();
-    bridge.start({ ...DEFAULT_MCP_CONFIG, ...(data.mcp || {}), enabled: true, host: '127.0.0.1',
-        port: Number(data.mcp?.port) === 8765 ? DEFAULT_MCP_CONFIG.port : (data.mcp?.port || DEFAULT_MCP_CONFIG.port) });
+    const config = overrideConfig || {
+        ...DEFAULT_MCP_CONFIG,
+        ...(data.mcp || {}),
+        enabled: true,
+        host: '127.0.0.1',
+        port: Number(data.mcp?.port) === 8765 ? DEFAULT_MCP_CONFIG.port : (data.mcp?.port || DEFAULT_MCP_CONFIG.port)
+    };
+    bridge.start(config);
     const server = bridge.server;
     if (server && !server.listening) {
         await new Promise(resolve => {
@@ -1605,13 +1665,17 @@ async function startMcpServer() {
         });
     }
 }
-function mcpServerConnectionInfo(url) {
-    return JSON.stringify({ mcpServers: { corvas: { type: 'http', url } } }, null, 2);
+function mcpServerConnectionInfo(url, settings = readMcpServerSettings()) {
+    const serverEntry = { type: 'http', url };
+    if (settings?.permissions?.requireAuthToken && settings.authToken) {
+        serverEntry.headers = { Authorization: `Bearer ${settings.authToken}` };
+    }
+    return JSON.stringify({ mcpServers: { corvas: serverEntry } }, null, 2);
 }
 
 let mcpServerOperation = Promise.resolve();
-for (const action of ['status', 'start', 'stop', 'copy', 'copy-url']) {
-    ipcMain.handle(`mcp-server:${action}`, async event => {
+for (const action of ['status', 'start', 'stop', 'copy', 'copy-url', 'set-security', 'rotate-token']) {
+    ipcMain.handle(`mcp-server:${action}`, async (event, payload) => {
         if (!isCurrentMainWindowSender(event)) throw new Error('MCP 请求来源无效');
         if (!flowCanvasBridge) throw new Error('MCP 服务尚未初始化');
         if (action === 'start' || action === 'stop') {
@@ -1622,6 +1686,12 @@ for (const action of ['status', 'start', 'stop', 'copy', 'copy-url']) {
             });
             mcpServerOperation = operation;
             await operation;
+        } else if (action === 'set-security' || action === 'rotate-token') {
+            const next = writeMcpServerSettings(
+                action === 'set-security' ? (payload || {}) : {},
+                { rotateToken: action === 'rotate-token' }
+            );
+            flowCanvasBridge.setSecurityPolicy?.(next);
         } else if (action === 'copy' || action === 'copy-url') {
             const status = mcpServerStatus();
             clipboard.writeText(action === 'copy-url' ? status.url : mcpServerConnectionInfo(status.url));
@@ -1631,12 +1701,19 @@ for (const action of ['status', 'start', 'stop', 'copy', 'copy-url']) {
     });
 }
 
-for (const action of ['create', 'list', 'get', 'copy', 'open', 'cancel']) {
+for (const action of ['create', 'list', 'get', 'copy', 'open', 'cancel', 'confirmNode', 'resumeNode', 'materials', 'openArtifact', 'chooseArtifacts', 'skill']) {
     ipcMain.handle(`handoff:${action}`, async (event, request) => {
         if (!isCurrentMainWindowSender(event) || event.senderFrame !== mainWindow.webContents.mainFrame) {
             throw new Error('外部协作请求来源无效');
         }
         if (!agentServices?.handoff) throw new Error('外部协作服务尚未初始化');
+        if (action === 'chooseArtifacts') {
+            agentServices.handoff.get(request || {});
+            const result = await dialog.showOpenDialog(mainWindow, { title: '选择步骤产物', properties: ['openFile', 'multiSelections'] });
+            if (result.filePaths.length > 20) throw new Error('单步最多选择 20 个产物');
+            return { files: result.canceled ? [] : result.filePaths };
+        }
+        if (action === 'openArtifact') { shell.showItemInFolder(agentServices.handoff.artifactPath(request)); return { opened: true }; }
         if (action === 'open') {
             const task = agentServices.handoff.get(request || {});
             const url = task.owner?.conversationUrl;
@@ -1648,16 +1725,73 @@ for (const action of ['create', 'list', 'get', 'copy', 'open', 'cancel']) {
         }
         if (action === 'copy') {
             const task = agentServices.handoff.get(request || {});
+            if (task.workflow?.graph) {
+                clipboard.writeText('请按以下可视化 Skill 执行任务，并逐步回报画布进度。\n\n' + agentServices.handoff.skill(request).markdown);
+                return task;
+            }
             const input = JSON.stringify({ projectId: task.projectId, taskId: task.id });
-            clipboard.writeText(`请接手 Corvas 的 ${task.target === 'blender' ? 'Blender' : 'Rhino'} 任务。\n`
+            clipboard.writeText(`请接手 Corvas 的 ${task.workflow?.name || (task.target === 'blender' ? 'Blender' : 'Rhino')} 任务。\n`
                 + `先调用 flow_canvas.handoff.get，参数 ${input}；核对原项目、任务要求和 referenceIssues。\n`
                 + '已有 owner 时沿用 task.owner.clientId 接续原任务；尚未接手时使用当前对话的稳定 clientId 调用 handoff.claim。'
                 + '可在 claim 中附上当前 codex://threads/ 对话链接，便于返回对话；再用 handoff.tools 读取真实工具 schema。'
                 + '通过 handoff.call 操作软件，不要调用内置 agent.start。每次操作使用固定 requestId；结果不明时先核查，不要换 ID 重发。\n'
+                + '如有 workflow.graph，先读取 currentNodeId、currentInputs 和 nodeRuns。用 handoff.node 更新当前节点，调用 handoff.call 时传 nodeId；已完成步骤复用产物，不重复执行。人工节点等待用户在画布确认。输出节点先将可显示素材加入原项目，再以 resultNodeIds 和 files 完成；模型文件可以作为任务附件保留。\n'
                 + '需要确认时在本对话提问，并用 handoff.update 更新状态。产物应回到该任务的原项目。');
             return task;
         }
         return agentServices.handoff[action](request || {});
+    });
+}
+
+function validApplicationExecutable(file) {
+    if (typeof file !== 'string' || !path.isAbsolute(file) || /[\0\r\n]/.test(file)) return false;
+    try {
+        const stat = fs.statSync(file);
+        return IS_MAC ? /\.app$/i.test(file) && stat.isDirectory()
+            : IS_WINDOWS ? /\.exe$/i.test(file) && stat.isFile() : stat.isFile() && Boolean(stat.mode & 0o111);
+    } catch { return false; }
+}
+function getApplicationCenter() {
+    if (!agentServices) throw new Error('应用服务尚未就绪');
+    applicationCenter ||= new ApplicationCenter({ directory: path.join(app.getPath('userData'), 'data'),
+        mcpClient: agentServices.mcpClient, handoff: agentServices.handoff, validExecutable: validApplicationExecutable,
+        openWeb: application => {
+            creativeWebApps ||= new CreativeWebApps({ BrowserWindow, session, Menu, shell });
+            return creativeWebApps.open(application.id, application);
+        }, openLocal: async file => { const error = await shell.openPath(file); if (error) throw new Error('程序无法打开，请检查安装路径'); }
+    });
+    return applicationCenter;
+}
+for (const action of ['list', 'saveApplication', 'removeApplication', 'saveWorkflow', 'removeWorkflow', 'open', 'openTaskApplication', 'connect', 'createTask', 'chooseExecutable', 'chooseInputFiles', 'skill', 'copySkill', 'exportSkill']) {
+    ipcMain.handle(`application-center:${action}`, async (event, request) => {
+        requireMainFrame(event);
+        const center = getApplicationCenter();
+        if (action === 'copySkill' || action === 'exportSkill') {
+            const skill = center.skill({ workflowId: request?.workflowId });
+            if (action === 'copySkill') { clipboard.writeText(skill.markdown); return { copied: true }; }
+            const selected = await dialog.showOpenDialog(mainWindow, { title: '导出 Skill 文件夹', properties: ['openDirectory', 'createDirectory'] });
+            if (selected.canceled) return { canceled: true };
+            let directory;
+            for (let index = 0; index < 100; index++) {
+                const target = path.join(selected.filePaths[0], skill.name + (index ? `-${index}` : ''));
+                try { fs.mkdirSync(target); directory = target; break; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+            }
+            if (!directory) throw new Error('导出目录已占满，请选择其他目录');
+            const file = path.join(directory, 'SKILL.md');
+            fs.writeFileSync(file, skill.markdown, { encoding: 'utf8', flag: 'wx' });
+            return { file };
+        }
+        if (action === 'chooseInputFiles') {
+            const selected = await dialog.showOpenDialog(mainWindow, { title: '选择工作流输入文件', properties: ['openFile', 'multiSelections'] });
+            if (selected.filePaths.length > 20) throw new Error('最多选择 20 个输入文件');
+            return { files: selected.canceled ? [] : selected.filePaths };
+        }
+        if (action === 'chooseExecutable') {
+            const selected = await dialog.showOpenDialog(mainWindow, { title: '选择应用程序', properties: ['openFile'],
+                ...(IS_WINDOWS ? { filters: [{ name: '应用程序', extensions: ['exe'] }] } : {}) });
+            return selected.canceled ? { canceled: true } : center.grantExecutable(selected.filePaths[0]);
+        }
+        return center[action](request || {});
     });
 }
 
@@ -1777,7 +1911,8 @@ ipcMain.on('mcp:board-tool-response', (event, payload) => {
     flowCanvasBridge?.handleBoardToolResponse(payload || {});
 });
 
-ipcMain.handle('api-config:load', () => {
+ipcMain.handle('api-config:load', event => {
+    requireMainFrame(event);
     if (!apiConfigStore) return { success: false, error: 'API 配置仓库尚未初始化' };
     const result = apiConfigStore.load();
     if (result.recoveredFromBackup) {
@@ -1786,9 +1921,24 @@ ipcMain.handle('api-config:load', () => {
     return result;
 });
 
-ipcMain.handle('api-config:save', (_, config) => {
+ipcMain.handle('api-config:save', (event, config) => {
+    requireMainFrame(event);
     if (!apiConfigStore) return { success: false, error: 'API 配置仓库尚未初始化' };
     return apiConfigStore.save(config || {});
+});
+ipcMain.handle('api-config:commit', (event, { config, baseRevision } = {}) => {
+    requireMainFrame(event);
+    if (!apiConfigStore || !Number.isSafeInteger(baseRevision) || config?.revision !== baseRevision + 1) {
+        return { success: false, code: 'ACCOUNT_CONFIG_CONFLICT' };
+    }
+    const loaded = apiConfigStore.load();
+    if (!loaded.success) return { success: false, code: 'ACCOUNT_COMMIT_FAILED' };
+    if ((loaded.config?.revision || 0) !== baseRevision) return { success: false, code: 'ACCOUNT_CONFIG_CONFLICT' };
+    return apiConfigStore.save(config);
+});
+ipcMain.on('api-config:command-complete', (event, id, result) => {
+    if (!isCurrentMainWindowSender(event) || event.senderFrame !== event.sender.mainFrame) return;
+    accountCommandDelivery.complete(event.sender, id, result);
 });
 
 ipcMain.handle('metrics:getBoardUsage', (event) => {
@@ -1838,6 +1988,26 @@ ipcMain.handle('model-config:fetch', async (_, payload) => {
 
 ipcMain.handle('ai:fetchModels', async (_, config) => {
     return await fetchModelList(config);
+});
+
+ipcMain.handle('ai:probeSite', async (event, config = {}) => {
+    requireMainFrame(event);
+    try {
+        return await siteProbe.probeSite({
+            baseUrl: config?.endpoint || config?.baseUrl,
+            apiKey: config?.apiKey || '',
+            adapterType: config?.adapterType || 'auto',
+            fetchImpl: (url, init) => net.fetch(url, init),
+            allowLocal: true
+        });
+    } catch (error) {
+        return {
+            ok: false,
+            success: false,
+            code: error?.code || 'PROBE_FAILED',
+            error: error?.message || '站点探针检测失败'
+        };
+    }
 });
 
 ipcMain.handle('ai:generateText', async (_, request) => {
@@ -2313,12 +2483,14 @@ function getRelayBrowser() {
             const loaded = apiConfigStore.load();
             if (!loaded.success) throw new Error('API config unavailable');
             return (loaded.config?.providers || []).filter(provider => provider.relayAccount?.site === site
-                && provider.relayAccount?.userId === userId).map(provider => provider.relayAccount);
+                && provider.relayAccount?.userId === userId
+                && (provider.relayAccount.selected ?? provider.relayAccount.enabled) !== false).map(provider => provider.relayAccount);
         },
         importer: createRelayImporter({ bridge: flowCanvasBridge, store, board: agentServices.board, getSaveDir }) });
     return relayBrowser;
 }
 ipcMain.handle('relay-browser:status', event => { requireMainFrame(event); return getRelayBrowser().snapshot(); });
+ipcMain.handle('relay-browser:refresh', (event, site) => { requireMainFrame(event); return getRelayBrowser().refresh(site); });
 ipcMain.handle('relay-browser:skip-onboarding', event => { requireMainFrame(event); return getRelayBrowser().skipOnboarding(); });
 ipcMain.handle('relay-browser:open', async (event, options = {}) => {
     requireMainFrame(event);
@@ -2334,8 +2506,8 @@ ipcMain.handle('relay-browser:open', async (event, options = {}) => {
         site = node?.generation?.relaySite || relaySite(provider?.endpoint);
         taskId ||= node?.generation?.taskId;
     }
-    if (taskId && !site) throw new Error('该任务未关联个人站或企业站，请从中转站入口查询');
-    return browser.open({ site, taskId, clientTaskId: record?.clientTaskId, login: options.login === true });
+    if (taskId && !site) throw new Error('该任务未关联当前站点，请从站点后台入口查询');
+    return browser.open({ site, taskId, clientTaskId: record?.clientTaskId, login: options.login === true, destination: options.destination });
 });
 ipcMain.handle('relay-browser:command', (event, action, value) => relayBrowser?.command(event, action, value));
 ipcMain.on('relay-account:complete', (event, id, result) => {
@@ -2344,9 +2516,9 @@ ipcMain.on('relay-account:complete', (event, id, result) => {
 });
 
 const RAVENHASH_URLS = Object.freeze({
+    vids: 'https://vids.ravenhash.org/',
     ai: 'https://ai.ravenhash.org/',
-    art: 'https://art.ravenhash.org/',
-    cart: 'https://cart.ravenhash.org/'
+    art: 'https://art.ravenhash.org/'
 });
 
 ipcMain.handle('shell:openRavenHash', async (_, site) => {

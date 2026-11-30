@@ -21,7 +21,7 @@ try {
         { host: 'art.ravenhash.org', label: '老站', currency: 'USD', exchangeToCny: 6.75, models: [
             { model: 'ch0107-sd-2.5-720p', active: true, status: 'known', currency: 'CNY', prices: [{ label: '', amount: 1.06, unit: 'second' }] }
         ] },
-        { host: 'cart.ravenhash.org', label: '新站', currency: 'CNY', exchangeToCny: 1, models: [
+        { host: 'ai.ravenhash.org', label: '新站', currency: 'CNY', exchangeToCny: 1, models: [
             { model: 'ch0107-sd-2.5-720p', active: true, status: 'known', currency: 'CNY', prices: [{ label: '720p', amount: 1.25, unit: 'second' }] }
         ] }
     ] };
@@ -46,7 +46,7 @@ try {
     const formCard = page.locator('#modelList [data-model-id="starframe.ch0107-sd-2.5-720p"]');
     await formCard.click();
     assert.deepEqual(await formCard.locator('.catalog-price').allTextContents(),
-        [useSnapshot ? '老站价格：720p ¥1.06/秒' : '老站价格：¥1.06/秒', '新站价格：720p ¥1.25/秒']);
+        [useSnapshot ? '老站价格：720p ¥1.06/秒' : '老站价格：¥1.06/秒', 'New API价格：720p ¥1.25/秒']);
     await page.getByRole('tab', { name: '操作模式', exact: true }).click();
     const screenshots = path.resolve('output/playwright');
     await fs.mkdir(screenshots, { recursive: true });

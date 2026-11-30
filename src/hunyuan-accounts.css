@@ -77,6 +77,11 @@
     outline: 1px solid var(--border-color);
 }
 
+.corvas-app-launcher button span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.corvas-app-launcher button[data-empty-slot] { color:var(--text-secondary); }
+.corvas-app-launcher button:disabled { opacity:.5; cursor:not-allowed; }
+.corvas-app-launcher-group[hidden] { display:none; }
+
 body.hunyuan-mode.agent-open .agent-sidebar-wrapper {
     width: 370px;
     max-width: calc(100vw - 24px);

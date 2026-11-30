@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceDir = path.join(root, 'configserver');
 const releaseDir = path.join(root, 'release');
-const include = ['server.mjs', 'catalog-control.mjs', 'package.json', 'README.md', 'lib', 'assets', 'schema', 'seed', 'deploy', '.gitignore'];
+const include = ['server.mjs', 'catalog-control.mjs', 'migrate-newapi-sites.mjs', 'retire-art-site.mjs', 'publish-mofang-sss.mjs', 'repair-catalog-scopes.mjs', 'make-enterprise-seed.mjs', 'package.json', 'README.md', 'lib', 'assets', 'schema', 'seed', 'deploy', '.gitignore'];
 const exclude = new Set(['data', 'node_modules', 'package-lock.json']);
 
 const version = JSON.parse(fs.readFileSync(path.join(sourceDir, 'package.json'), 'utf8')).version;
@@ -37,7 +37,7 @@ function copyRecursive(from, to) {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     // 部署脚本要在 Linux 上执行：无论本机检出成了 CRLF 还是 LF，打进包里一律 LF，
     // 否则 shebang 会变成 "#!/usr/bin/env bash\r" 直接 bad interpreter。
-    if (/\.(sh|service)$/.test(from)) {
+    if (/\.(sh|service|sql)$/.test(from)) {
         fs.writeFileSync(to, fs.readFileSync(from, 'utf8').replace(/\r\n/g, '\n'), 'utf8');
         return;
     }
@@ -51,6 +51,9 @@ for (const name of include) {
 }
 // 可执行位（Windows 上 copyFileSync 不保留，显式补上，免得服务器上还要 chmod）
 fs.chmodSync(path.join(stageDir, 'deploy', 'install.sh'), 0o755);
+if (fs.existsSync(path.join(stageDir, 'deploy', 'stop.sh'))) {
+    fs.chmodSync(path.join(stageDir, 'deploy', 'stop.sh'), 0o755);
+}
 
 fs.mkdirSync(releaseDir, { recursive: true });
 const tgzPath = path.join(releaseDir, `${bundleName}.tgz`);

@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 const Ajv = require('ajv');
 const { toolId } = require('./mcp-client.cjs');
 const { HANDOFF_INPUT_SCHEMAS, HANDOFF_TOOL_DEFINITIONS } = require('../shared/handoff-tools.cjs');
+const { WorkflowRun } = require('./workflow-run.cjs');
+const { renderWorkflowSkill } = require('../shared/workflow-skill.cjs');
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const fail = (code, message, details) => Object.assign(new Error(message), { code, status: code === 'INVALID_ARGUMENTS' ? 400 : 409,
@@ -17,10 +19,11 @@ const hash = value => crypto.createHash('sha256').update(stable(value)).digest('
 const maxResultBytes = 4 * 1024 * 1024;
 
 class ExternalHandoffService {
-    constructor({ directory, board, mcpClient, onChange = () => {} }) {
-        Object.assign(this, { board, mcpClient, onChange });
+    constructor({ directory, board, mcpClient, userDataDir = '', allowArbitraryPaths = null, onChange = () => {} }) {
+        Object.assign(this, { board, mcpClient, userDataDir, allowArbitraryPaths, onChange });
         this.file = path.join(directory, 'external-handoffs.json');
         this.tasks = [];
+        this.workflowRun = new WorkflowRun(this);
         this.closed = false;
         this.loadError = '';
         const ajv = new Ajv({ allErrors: true });
@@ -39,7 +42,8 @@ class ExternalHandoffService {
                         || task.owner.conversationUrl && !this.validators.get('claim')({ projectId: task.projectId, taskId: task.id,
                             clientId: task.owner.clientId, conversationUrl: task.owner.conversationUrl }))
                     || !this.validators.get('create')({ projectId: task.projectId, target: task.target, instruction: task.instruction,
-                        referenceNodeIds: task.referenceNodeIds, requestId: task.requestId })
+                        referenceNodeIds: task.referenceNodeIds, requestId: task.requestId, ...(task.workflow ? { workflow: task.workflow } : {}), ...(task.referenceFiles ? { referenceFiles: task.referenceFiles } : {}) })
+                    || task.target === 'workflow' && !task.workflow
                     || task.references.length !== task.referenceNodeIds.length
                     || task.references.some((reference, index) => !reference || reference.nodeId !== task.referenceNodeIds[index] || typeof reference.fingerprint !== 'string')
                     || new Set(task.calls.map(call => call?.requestId)).size !== task.calls.length
@@ -47,6 +51,7 @@ class ExternalHandoffService {
                         || typeof call.fingerprint !== 'string' || typeof call.readOnly !== 'boolean'))) throw new Error('Invalid handoff data');
             if (new Set(data.tasks.map(task => stable([task.projectId, task.requestId]))).size !== data.tasks.length) throw new Error('Duplicate handoff requests');
             this.tasks = data.tasks;
+            for (const task of this.tasks) this.workflowRun.validateSaved(task);
             let recovered = false;
             for (const task of this.tasks) for (const call of task.calls) {
                 if (call.status === 'dispatching') {
@@ -64,11 +69,32 @@ class ExternalHandoffService {
         const validate = this.validators.get(action);
         if (!validate || !validate(input)) throw fail('INVALID_ARGUMENTS', `交接参数无效${validate ? `：${validate.errors.map(error => `${error.dataPath} ${error.message}`).join('; ')}` : ''}`);
         if (this.loadError) throw fail('HANDOFF_UNAVAILABLE', this.loadError);
-        this.board.readProject(input.projectId);
+        if (!['templates', 'skill'].includes(action)) this.board.readProject(input.projectId);
     }
     execute(name, input = {}) {
         if (!HANDOFF_TOOL_DEFINITIONS.some(tool => tool.name === name)) throw fail('TOOL_NOT_FOUND', '交接工具不存在');
         return this[name.slice('flow_canvas.handoff.'.length)](input);
+    }
+    templates(input = {}) {
+        this.validate('templates', input);
+        const catalog = this.getApplicationCenter().list();
+        if (catalog.error) throw new Error(catalog.error);
+        return { revision: catalog.revision, templates: catalog.workflows.map(flow => ({ workflowId: flow.id, name: flow.name,
+            purpose: flow.purpose || '', steps: flow.graph.nodes.length - 2 })) };
+    }
+    skill(input) {
+        this.validate('skill', input);
+        if (input.workflowId && !input.taskId && !Object.hasOwn(input, 'projectId')) return this.safe(this.getApplicationCenter().skill(input));
+        if (!input.workflowId && input.taskId && Object.hasOwn(input, 'projectId')) {
+            const task = this.get({ projectId: input.projectId, taskId: input.taskId });
+            if (!task.workflow?.graph) throw fail('WORKFLOW_REQUIRED', '该任务没有可视化 Skill');
+            return this.safe({ ...renderWorkflowSkill(task.workflow, { task }), taskId: task.id, revision: task.workflow.revision });
+        }
+        throw fail('INVALID_ARGUMENTS', '请提供 workflowId，或同时提供 projectId 和 taskId');
+    }
+    start(input) {
+        this.validate('start', input); this.assertOpen();
+        return this.getApplicationCenter().createTask(input);
     }
     redactText(value) {
         let text = String(value ?? '');
@@ -150,12 +176,19 @@ class ExternalHandoffService {
             delete receipt.result; delete receipt.fingerprint;
             return receipt;
         });
-        return this.safe({ ...visible, referenceIssues });
+        return this.safe({ ...visible, referenceIssues, ...this.workflowRun.describe(task) });
     }
-    create(input) {
+    create(input, { applicationSnapshot = false } = {}) {
         this.validate('create', input); this.assertOpen();
+        if (!applicationSnapshot && input.workflow?.steps.some(step => step.executablePath)) {
+            throw fail('INVALID_ARGUMENTS', '程序路径必须由应用中心的已授权应用记录生成');
+        }
         if (!input.instruction.trim()) throw fail('INVALID_ARGUMENTS', '请填写任务说明');
-        const fingerprint = hash({ target: input.target, instruction: input.instruction, referenceNodeIds: input.referenceNodeIds });
+        if ((input.target === 'workflow') !== Boolean(input.workflow)) throw fail('INVALID_ARGUMENTS', '工作流快照与任务目标不一致');
+        if (input.workflow && !input.workflow.graph && !input.workflow.steps.length) throw fail('INVALID_ARGUMENTS', '工作流至少需要一个步骤');
+        const fingerprint = hash({ target: input.target, instruction: input.instruction, referenceNodeIds: input.referenceNodeIds,
+            ...(input.referenceFiles?.length ? { referenceFiles: input.referenceFiles } : {}),
+            ...(input.workflow ? { workflow: input.workflow } : {}) });
         const existing = this.tasks.find(task => task.projectId === input.projectId && task.requestId === input.requestId);
         if (existing) {
             if (existing.fingerprint !== fingerprint) throw fail('IDEMPOTENCY_CONFLICT', '同一 requestId 已用于不同的任务内容');
@@ -169,9 +202,13 @@ class ExternalHandoffService {
             return this.snapshot(node);
         });
         const task = this.safe({ id: crypto.randomUUID(), projectId: input.projectId, target: input.target,
+            ...(applicationSnapshot ? { applicationSnapshot: true } : {}),
+            ...(input.workflow ? { workflow: clone(input.workflow) } : {}),
+            ...(input.referenceFiles?.length ? { referenceFiles: [...input.referenceFiles] } : {}),
             requestId: input.requestId, fingerprint, instruction: input.instruction, referenceNodeIds: [...input.referenceNodeIds],
             references, sourceRevision: project.revision ?? null, status: 'queued', summary: '', owner: null,
             resultNodeIds: [], calls: [], createdAt: Date.now(), updatedAt: Date.now() });
+        this.workflowRun.initialize(task);
         this.tasks.push(task);
         try { this.change(task, () => {}); } catch (error) { this.tasks.pop(); throw error; }
         return this.describe(task);
@@ -185,7 +222,10 @@ class ExternalHandoffService {
     cancel(input) {
         this.validate('cancel', input); this.assertOpen();
         const task = this.find(input);
-        if (!terminal.has(task.status)) this.change(task, task => { task.status = 'canceled'; task.finishedAt = Date.now(); });
+        if (!terminal.has(task.status)) this.change(task, task => {
+            task.status = 'canceled'; task.finishedAt = Date.now();
+            for (const run of task.nodeRuns || []) if (run.status !== 'completed') run.status = 'canceled';
+        });
         return this.describe(task);
     }
     claim(input) {
@@ -197,12 +237,16 @@ class ExternalHandoffService {
             task.owner = { clientId: input.clientId, claimedAt: task.owner?.claimedAt || Date.now(),
                 ...(input.conversationUrl || task.owner?.conversationUrl ? { conversationUrl: input.conversationUrl || task.owner.conversationUrl } : {}) };
             if (task.status === 'queued') task.status = 'running';
+            if (task.workflow?.graph) this.workflowRun.advance(task);
         });
         return this.describe(task);
     }
     update(input) {
         this.validate('update', input); this.assertOpen();
         const task = this.owned(input);
+        if (task.workflow?.graph && (input.resultNodeIds !== undefined || input.status === 'completed' && task.status !== 'completed')) {
+            throw fail('WORKFLOW_NODE_REQUIRED', '请通过 handoff.node 完成各节点并记录产物');
+        }
         if (terminal.has(task.status) && (input.status !== undefined || input.resultNodeIds !== undefined
             || !input.resolvedCalls?.length && input.summary === undefined)) throw fail('TASK_FINISHED', '已结束任务只能记录核验结果和解决未知调用');
         const project = this.board.readProject(task.projectId);
@@ -227,13 +271,17 @@ class ExternalHandoffService {
         return this.describe(task);
     }
     matches(server, target) {
+        if (!['blender', 'rhino'].includes(target)) return false;
         return server.enabled === true && (target === 'blender' ? /blender/i.test(server.name)
             : /rhino|cordyceps/i.test(server.name) || server.tools?.some(tool => /^rhino_scene(?:$|[._-])/i.test(tool.name)));
     }
     discovered(task) {
         const listing = this.mcpClient.list();
         if (listing.error) throw fail('MCP_UNAVAILABLE', this.redactText(listing.error));
-        return listing.servers.filter(server => this.matches(server, task.target));
+        return listing.servers.filter(server => task.target === 'workflow'
+            ? server.enabled === true && task.workflow?.steps.some(step => step.serverId === server.id
+                && (!task.workflow.graph || step.nodeId === this.workflowRun.current(task)?.id || task.calls.some(call => call.nodeId === step.nodeId && call.status === 'unknown')))
+            : this.matches(server, task.target));
     }
     async tools(input) {
         this.validate('tools', input); this.assertOpen();
@@ -274,7 +322,8 @@ class ExternalHandoffService {
         const task = this.owned(input);
         const args = clone(input.arguments);
         if (Buffer.byteLength(JSON.stringify(args)) > 256 * 1024) throw fail('INVALID_ARGUMENTS', 'MCP 调用参数超过限制');
-        const fingerprint = hash({ serverId: input.serverId, toolName: input.toolName, binding: input.binding, arguments: args });
+        const fingerprint = hash({ serverId: input.serverId, toolName: input.toolName, binding: input.binding, arguments: args,
+            ...(task.workflow?.graph ? { nodeId: input.nodeId } : {}) });
         const existing = task.calls.find(call => call.requestId === input.requestId);
         if (existing) {
             if (existing.fingerprint !== fingerprint) throw fail('IDEMPOTENCY_CONFLICT', '同一 requestId 已用于不同的外部调用');
@@ -286,17 +335,19 @@ class ExternalHandoffService {
         const name = toolId(input.serverId, input.toolName);
         if (!tool || this.mcpClient.binding(name) !== input.binding) throw fail('TOOL_CHANGED', '连接或工具已变更，请重新读取 handoff.tools');
         const readOnly = this.mcpClient.isReadOnly(name) === true;
+        this.workflowRun.assertCall(task, input, readOnly);
         const canInspect = () => readOnly && task.calls.some(call => !call.readOnly && call.status === 'unknown');
         if (terminal.has(task.status) && !canInspect()) throw fail('TASK_FINISHED', '该任务已经结束');
         if (!readOnly) this.assertWriteAvailable(task, input.serverId, input.requestId);
         const call = { requestId: input.requestId, fingerprint, serverId: input.serverId, toolName: input.toolName,
-            binding: input.binding, readOnly, status: 'pending', createdAt: Date.now() };
+            binding: input.binding, readOnly, status: 'pending', createdAt: Date.now(), ...(task.workflow?.graph ? { nodeId: input.nodeId } : {}) };
         this.change(task, task => { task.calls.push(call); });
         let dispatched = false;
         try {
             const result = await this.mcpClient.call(name, args, { onDispatch: () => {
                 this.assertOpen();
                 if (terminal.has(task.status) && !canInspect()) throw fail('TASK_FINISHED', '该任务已经结束');
+                this.workflowRun.assertCall(task, input, readOnly);
                 if (this.mcpClient.binding(name) !== input.binding) throw fail('TOOL_CHANGED', '连接或工具已变更');
                 if (!readOnly) this.assertWriteAvailable(task, input.serverId, input.requestId, true);
                 this.changeCall(task, call.requestId, { status: 'dispatching', dispatchedAt: Date.now() });
@@ -312,6 +363,30 @@ class ExternalHandoffService {
                 error: this.redactText(error.message), ...(error.blocking ? { blocking: error.blocking } : {}), finishedAt: Date.now() });
         }
         return this.receipt(task, task.calls.find(entry => entry.requestId === call.requestId));
+    }
+    node(input) {
+        this.validate('node', input); this.assertOpen();
+        return this.workflowRun.update(this.owned(input), input);
+    }
+    confirmNode(input) {
+        this.validate('confirmNode', input); this.assertOpen();
+        return this.workflowRun.update(this.find(input), { ...input, status: 'completed' }, true);
+    }
+    resumeNode(input) {
+        this.validate('resumeNode', input); this.assertOpen();
+        return this.workflowRun.resume(this.find(input), input.nodeId);
+    }
+    materials(input) {
+        this.validate('materials', input); this.find(input);
+        return { items: this.board.readProject(input.projectId).items.slice(-500).map(item => ({ id: item.id,
+            name: item.title || item.name || item.filePath?.split(/[\\/]/).pop() || item.id })) };
+    }
+    artifactPath(input) {
+        this.validate('openArtifact', input);
+        const artifact = this.workflowRun.run(this.find(input), input.nodeId)?.outputs?.files[input.index];
+        if (!artifact) throw fail('RESULT_NOT_FOUND', '产物不存在');
+        this.workflowRun.files([artifact.filePath]);
+        return artifact.filePath;
     }
     close() { this.closed = true; }
 }

@@ -6,10 +6,13 @@ import './mcp-client-settings.js';
 import './diagnostics-settings.js';
 import './app-update-settings.js';
 import './generation-recovery.css';
+import './asset-import-progress.css';
 import './light-theme.css';
 import './site-login.css';
 import './relay-key-picker.css';
 import './hunyuan-accounts.css';
+import './application-center.css';
+import './workflow-editor.css';
 import './rhino-workbench.css';
 import './blender-workbench.css';
 import { initTheme } from './theme.js';
@@ -147,6 +150,7 @@ async function bootstrap() {
             subscribeMaterialPickState: handler => canvasManager?.on('mediaReferencePickStateChanged', handler),
             connectAgentReferences: (nodeId, attachments) => canvasManager?.connectAgentReferences(nodeId, attachments),
             getActiveProjectId: () => storeData?.activeGroupId || null,
+            getActiveProjectName: () => storeData?.folderGroups?.find(group => group.id === storeData.activeGroupId)?.name || '当前画布',
             getAssetLibrarySettings: () => sidebarManager?.getAssetLibrarySettings?.() || {},
             chooseAssetLibraryFolder: () => sidebarManager?.chooseAssetLibraryFolder?.({ makeDefault: true }) || null,
             setDefaultAssetLibraryFolder: (folderPath) => sidebarManager?.setAssetLibraryDefaultFolder?.(folderPath) ?? false,
@@ -335,13 +339,17 @@ async function bootstrap() {
 
             if (!entry) return;
             canvasManager.focusItemById(entry.data.id, position);
+            return entry.data;
         };
 
         sidebarManager.on('revealAsset', revealLibraryAsset);
         sidebarManager.on('classifyAssets', enqueueAssetClassifications);
         document.addEventListener('agent-providers-updated', () => sidebarManager.scheduleAssetLibraryRefresh?.(80));
         document.addEventListener('library-asset-drop', event => {
-            revealLibraryAsset(event.detail || {});
+            const { filePath } = event.detail || {};
+            if (!filePath) return;
+            const task = canvasManager._startFileImport(filePath.split(/[\\/]/).pop());
+            canvasManager._trackFileImport(revealLibraryAsset(event.detail), task);
         });
         document.addEventListener('generation-task-locate', event => {
             const { projectId, nodeId, filePath } = event.detail || {};
@@ -545,14 +553,20 @@ async function bootstrap() {
         // 监听主进程拦截到的拖拽图片（will-navigate 拦截方式）
         window.flowCanvas.onExternalImageDropped?.((filePath) => {
             console.log('[Main] 收到主进程拖拽图片:', filePath);
-            canvasManager._addCapturedFile(filePath, null, { manualRestore: true });
+            const task = canvasManager._startFileImport(filePath.split(/[\\/]/).pop());
+            canvasManager._trackFileImport(canvasManager._addCapturedFile(filePath, null, { manualRestore: true }), task);
         });
 
         window.flowCanvas.onOrbFilesDropped?.((filePaths) => {
             const addedItems = [];
-            (Array.isArray(filePaths) ? filePaths : []).forEach(filePath => {
+            const files = Array.isArray(filePaths) ? filePaths : [];
+            const tasks = files.map(filePath => canvasManager._startFileImport(filePath.split(/[\\/]/).pop()));
+            files.forEach((filePath, index) => {
                 restoreRemovedFromBoard(filePath);
                 const item = canvasManager.addFile(filePath);
+                const data = item || [...canvasManager.items.values()]
+                    .find(entry => normalizeFsPath(entry.data.filePath) === normalizeFsPath(filePath))?.data;
+                canvasManager._trackFileImport(data, tasks[index]);
                 if (!item) return;
                 storeData.items.push(item);
                 addedItems.push(item);

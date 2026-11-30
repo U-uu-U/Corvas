@@ -19,16 +19,14 @@
                 "text": { "type": "string", "minLength": 1, "maxLength": 200 }
             }
         },
-        "catalogScope": {
-            "type": "object", "additionalProperties": false,
-            "required": ["hosts", "kinds"],
-            "properties": {
-                "hosts": { "$ref": "#/definitions/priceHosts" },
-                "kinds": {
-                    "type": "array", "minItems": 1, "uniqueItems": true,
-                    "items": { "enum": ["image", "video", "text"] }
-                }
-            }
+        "catalogScope": { "$ref": "#/definitions/catalogScope" },
+        "catalogScopes": {
+            "type": "array", "minItems": 1, "maxItems": 50,
+            "items": { "$ref": "#/definitions/catalogScope" }
+        },
+        "sites": {
+            "type": "array", "maxItems": 50,
+            "items": { "$ref": "#/definitions/site" }
         },
         "refreshIntervalMs": { "type": "integer", "minimum": 60000, "maximum": 86400000 },
         "kinds": { "$ref": "#/definitions/labels" },
@@ -41,6 +39,44 @@
         }
     },
     "definitions": {
+        "catalogScope": {
+            "type": "object", "additionalProperties": false,
+            "required": ["hosts", "kinds"],
+            "properties": {
+                "hosts": { "$ref": "#/definitions/priceHosts" },
+                "kinds": {
+                    "type": "array", "minItems": 1, "uniqueItems": true,
+                    "items": { "enum": ["image", "video", "text"] }
+                }
+            }
+        },
+        "protocolType": {
+            "enum": ["openai-chat", "openai-responses", "anthropic-messages", "gemini-native", "image-generation", "openai-video"]
+        },
+        "authMode": {
+            "enum": ["bearer", "x-api-key", "x-goog-api-key"]
+        },
+        "site": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "host", "origin", "adapterType"],
+            "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9-]+$" },
+                "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "host": { "type": "string", "maxLength": 253, "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*$" },
+                "origin": { "type": "string", "minLength": 8, "maxLength": 300, "pattern": "^https?://" },
+                "adapterType": { "enum": ["newapi", "sub2api", "openai-compat"] },
+                "apiBasePath": { "type": "string", "maxLength": 64 },
+                "protocols": {
+                    "type": "array", "maxItems": 10, "uniqueItems": true,
+                    "items": { "$ref": "#/definitions/protocolType" }
+                },
+                "authMode": { "$ref": "#/definitions/authMode" },
+                "loginUrl": { "type": "string", "maxLength": 300 },
+                "keysUrl": { "type": "string", "maxLength": 300 },
+                "updatedAt": { "type": "string", "format": "date-time" }
+            }
+        },
         "labels": {
             "type": "object",
             "additionalProperties": { "type": "string" }
@@ -312,9 +348,15 @@
             "items": { "$ref": "#/definitions/siteSalePrice" },
             "if": { "minItems": 2 },
             "then": {
-                "allOf": [
-                    { "contains": { "properties": { "host": { "const": "art.ravenhash.org" } } } },
-                    { "contains": { "properties": { "host": { "const": "cart.ravenhash.org" } } } }
+                "anyOf": [
+                    { "allOf": [
+                        { "contains": { "properties": { "host": { "const": "art.ravenhash.org" } } } },
+                        { "contains": { "properties": { "host": { "enum": ["cart.ravenhash.org", "ai.ravenhash.org"] } } } }
+                    ] },
+                    { "allOf": [
+                        { "contains": { "properties": { "host": { "const": "cart.ravenhash.org" } } } },
+                        { "contains": { "properties": { "host": { "const": "ai.ravenhash.org" } } } }
+                    ] }
                 ]
             }
         },
@@ -322,7 +364,7 @@
             "type": "object", "additionalProperties": false,
             "required": ["host", "status", "currency", "kind", "source", "updatedAt", "prices"],
             "properties": {
-                "host": { "enum": ["art.ravenhash.org", "cart.ravenhash.org"] },
+                "host": { "enum": ["art.ravenhash.org", "cart.ravenhash.org", "ai.ravenhash.org"] },
                 "status": { "enum": ["known", "unknown"] },
                 "currency": { "enum": ["CNY", "USD"] },
                 "kind": { "const": "sale" },
@@ -351,7 +393,7 @@
                 "type": "object", "additionalProperties": false,
                 "required": ["host", "state", "reason", "samples", "successCount", "failureCount", "excludedCount", "durationSamples", "averageSeconds", "checkedAt", "validUntil", "lastCompletedAt"],
                 "properties": {
-                    "host": { "enum": ["art.ravenhash.org", "cart.ravenhash.org"] },
+                    "host": { "enum": ["art.ravenhash.org", "cart.ravenhash.org", "ai.ravenhash.org"] },
                     "state": { "enum": ["available", "degraded", "unknown"] },
                     "reason": { "enum": ["recent", "no_data", "insufficient", "stale", "unavailable"] },
                     "samples": { "type": "array", "maxItems": 50, "items": { "enum": ["success", "failure", "unknown"] } },
@@ -391,13 +433,15 @@
                         "type": "object", "additionalProperties": false,
                         "required": ["host", "seconds"],
                         "properties": {
-                            "host": { "enum": ["art.ravenhash.org", "cart.ravenhash.org"] },
+                            "host": { "enum": ["art.ravenhash.org", "cart.ravenhash.org", "ai.ravenhash.org"] },
                             "seconds": { "type": "array", "maxItems": 50,
                                 "items": { "type": ["number", "null"], "minimum": 0, "maximum": 604800 } }
                         }
                     }
                 },
                 "kind": { "enum": ["image", "video", "text"] },
+                "protocol": { "$ref": "#/definitions/protocolType" },
+                "authMode": { "$ref": "#/definitions/authMode" },
                 "channel": { "type": "string" },
                 "route": { "type": "string" },
                 "priority": { "type": "integer" },

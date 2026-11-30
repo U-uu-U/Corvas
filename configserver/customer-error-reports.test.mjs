@@ -130,6 +130,43 @@ test('retention, rate, report count and disk byte limits are enforced', async t 
     assert.equal(tiny.list().total, 0);
 });
 
+test('New API reports correlate native request and task IDs while unrelated tasks stay excluded', async t => {
+    const calls = [];
+    const store = createCustomerErrorReports({ dataDir: directory(t), requestDiagnostics: { async get(site, id) {
+        calls.push([site, id]); return { status: 200, body: { record: { requestId: id } } };
+    } } });
+    t.after(() => store.close());
+    const nativeId = '2026102512153483830889xabc';
+    const taskId = 'task_ownedVideo';
+    const receipt = store.submit(payload({ site: 'ai', requestId: secondId,
+        context: { taskId, clientTaskId: 'local-video', serverRequestId: nativeId }, diagnostic: {
+            tasks: [{ clientTaskId: 'local-video', taskId, site: 'ai', requestId: secondId }],
+            events: [{ data: { clientTaskId: 'unrelated', site: 'ai', taskId: 'task_other', serverRequestId: '2026102500other' } }]
+        } }));
+    await store.waitForIdle();
+    assert.deepEqual(calls, [['ai', secondId], ['ai', nativeId], ['ai', taskId]]);
+    assert.equal(store.get(receipt.reportId).serverEvidence.state, 'complete');
+    assert.deepEqual(Object.keys(receipt).sort(), ['receivedAt', 'reportId', 'success']);
+});
+
+test('unknown-site native IDs are queried only after related evidence identifies New API', async t => {
+    const calls = [];
+    const store = createCustomerErrorReports({ dataDir: directory(t), requestDiagnostics: { async get(site, id) {
+        calls.push([site, id]); return { status: 404, body: {} };
+    } } });
+    t.after(() => store.close());
+    const nativeId = '2026102512153483830889xabc';
+    store.submit(payload({ site: 'unknown', requestId: nativeId, context: { requestId: nativeId, clientTaskId: 'native-image' },
+        diagnostic: { tasks: [], events: [{ data: { requestId: nativeId, site: 'ai', clientTaskId: 'native-image' } }] } }));
+    await store.waitForIdle();
+    assert.deepEqual(calls, [['ai', nativeId]]);
+    const before = calls.length;
+    store.submit(payload({ site: 'art', requestId: nativeId, context: { taskId: 'task_other', serverRequestId: nativeId } }));
+    store.submit(payload({ site: 'unknown', requestId: nativeId, context: { taskId: 'task_unknown' } }));
+    await store.waitForIdle();
+    assert.equal(calls.length, before);
+});
+
 test('public receipt hides evidence while administrator read/write require auth, origin and CSRF', async t => {
     const dataDir = directory(t);
     let calls = 0;
@@ -192,4 +229,20 @@ test('rate rejection covers malformed public requests and does not disclose stor
     assert.equal(limited.status, 429);
     assert.equal(limited.headers.get('retry-after'), '3600');
     assert.deepEqual(Object.keys(await limited.json()).sort(), ['error', 'success']);
+});
+
+test('corrupt report file on disk does not block startup and missing file on prune does not break store', async t => {
+    const dataDir = directory(t);
+    const reportsDir = path.join(dataDir, 'customer-error-reports');
+    fs.mkdirSync(reportsDir, { recursive: true });
+    fs.writeFileSync(path.join(reportsDir, `er_${'a'.repeat(32)}.json`), '{broken-json', 'utf8');
+    let clock = Date.now();
+    const store = createCustomerErrorReports({ dataDir, now: () => clock, limits: { retentionMs: 1000 },
+        requestDiagnostics: { get: async () => ({ status: 404, body: {} }) } });
+    t.after(() => store.close());
+    const receipt = store.submit(payload());
+    await store.waitForIdle();
+    fs.unlinkSync(path.join(reportsDir, `${receipt.reportId}.json`));
+    clock += 2000;
+    assert.equal(store.list().total, 0);
 });

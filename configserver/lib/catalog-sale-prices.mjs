@@ -1,4 +1,4 @@
-const RELAY_HOSTS = new Set(['art.ravenhash.org', 'cart.ravenhash.org']);
+const RELAY_HOSTS = new Set(['art.ravenhash.org', 'ai.ravenhash.org']);
 const PRICE_UNITS = new Set(['request', 'second', 'image', 'million_tokens']);
 const CURRENCIES = new Set(['CNY', 'USD']);
 const UNKNOWN_UPDATED_AT = '1970-01-01T00:00:00.000Z';

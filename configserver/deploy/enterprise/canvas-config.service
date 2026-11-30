@@ -1,0 +1,31 @@
+[Unit]
+Description=Flow Canvas Enterprise Model CONFIG Service (Sub2API)
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=canvasconfig
+Group=canvasconfig
+WorkingDirectory=/srv/canvas-config/app
+Environment=CONFIG_HOST=127.0.0.1
+Environment=CONFIG_PORT=8088
+Environment=CONFIG_DATA_DIR=/var/lib/canvas-config
+Environment=CONFIG_SEED_PATH=/var/lib/canvas-config/enterprise-seed.json
+Environment=CONFIG_MODE=enterprise
+Environment=CONFIG_BASE_PATH=/canvas-config
+Environment=CONFIG_PUBLIC_ORIGIN=https://vids.ravenhash.org
+Environment=CONFIG_COOKIE_SECURE=1
+Environment=CONFIG_SUB2API_HOST=vids.ravenhash.org
+Environment=CONFIG_SUB2API_GROUP_IDS=3
+Environment=CONFIG_SUB2API_CURRENCY=CNY
+Environment=CONFIG_SUB2API_SYNC_INTERVAL_MS=60000
+ExecStart=/srv/canvas-config/runtime/bin/node /srv/canvas-config/app/server.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/canvas-config
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

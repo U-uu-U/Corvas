@@ -1,9 +1,10 @@
 import { creativeAppIcon } from './creative-app-icons.js';
+import applicationCatalog from '../shared/application-catalog.cjs';
 
 const icon = name => `<svg class="flow-icon" aria-hidden="true"><use href="./icons/flow-icons.svg#icon-${name}"></use></svg>`;
 const hunyuanLogo = creativeAppIcon('hunyuan');
 
-export function createApplicationLauncher({ onSelect }) {
+export function createApplicationLauncher({ onSelect, onManage }) {
     const trigger = document.getElementById('agentToggleBtn');
     if (!trigger) return null;
     const menu = document.createElement('section');
@@ -17,20 +18,36 @@ export function createApplicationLauncher({ onSelect }) {
         <button type="button" data-app="settings" id="agentSettingsBtn" title="设置" aria-label="设置"
             aria-controls="agentSidebar" aria-expanded="false">${icon('settings')}<span>设置</span></button>
         </div>
-        <div class="corvas-app-launcher-group" role="group" aria-label="网页创作">
-        <span class="corvas-app-launcher-label">网页创作</span>
-        <button type="button" data-app="relay" title="打开已选站点后台">${icon('window')}<span>站点后台</span></button>
-        <button type="button" data-app="tripo" title="打开 Tripo 创作平台">${creativeAppIcon('tripo')}<span>Tripo</span></button>
-        <button type="button" data-app="hunyuan">${hunyuanLogo}<span>混元 3D</span></button>
-        <button type="button" data-app="jimeng" title="打开即梦创作平台">${creativeAppIcon('jimeng')}<span>即梦</span></button>
-        </div>
-        <div class="corvas-app-launcher-group" role="group" aria-label="本地软件">
-        <span class="corvas-app-launcher-label">本地软件</span>
-        <button type="button" data-app="rhino">${creativeAppIcon('rhino')}<span>Rhino</span></button>
-        <button type="button" data-app="blender">${creativeAppIcon('blender')}<span>Blender</span></button>
+        <div class="corvas-app-launcher-group" role="group" aria-label="应用中心">
+        <button type="button" data-manage="all">${icon('models')}<span>应用中心</span></button>
+        <button type="button" data-manage="workflows">${icon('connections')}<span>常用工作流</span></button></div>
+        <div class="corvas-app-launcher-group" data-favorites role="group" aria-label="常用">
+        <span class="corvas-app-launcher-label">常用</span>
         </div>
         <p class="corvas-app-launcher-status" role="status" hidden></p>`;
     document.body.append(menu);
+    const update = applications => {
+        const group = menu.querySelector('[data-favorites]');
+        const pinned = applicationCatalog.limitPinnedApplications(applications).filter(app => app.pinned);
+        group.querySelectorAll('button').forEach(button => button.remove());
+        for (let index = 0; index < applicationCatalog.MAX_PINNED_APPLICATIONS; index++) {
+            const application = pinned[index];
+            const button = document.createElement('button'); button.type = 'button'; button.dataset.slot = String(index + 1);
+            const label = document.createElement('span');
+            if (application) {
+                button.dataset.app = application.id; button.disabled = !application.enabled;
+                button.title = application.enabled ? application.name : `${application.name}（已停用）`;
+                button.innerHTML = creativeAppIcon(application.id) || icon(application.kind === 'web' ? 'window' : 'folder');
+                label.textContent = button.title;
+            } else {
+                button.dataset.emptySlot = ''; button.title = `选择常用应用 ${index + 1}`;
+                button.innerHTML = icon('add'); label.textContent = '添加常用';
+            }
+            button.append(label); group.append(button);
+        }
+    };
+    update(applicationCatalog.APPLICATIONS);
+    void window.flowCanvas?.applications?.list().then(data => { if (!data.error) update(data.applications); }).catch(() => {});
     let timer;
     const hide = () => { clearTimeout(timer); menu.hidden = true; };
     const show = () => {
@@ -64,7 +81,7 @@ export function createApplicationLauncher({ onSelect }) {
         if (event.key === 'Escape') { event.stopPropagation(); trigger.focus(); hide(); }
         if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
             event.preventDefault();
-            const buttons = [...menu.querySelectorAll('button')];
+            const buttons = [...menu.querySelectorAll('button:not(:disabled)')];
             const index = buttons.indexOf(document.activeElement);
             const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
                 : (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length;
@@ -72,6 +89,9 @@ export function createApplicationLauncher({ onSelect }) {
         }
     });
     menu.addEventListener('click', async event => {
+        if (event.target.closest('[data-empty-slot]')) { hide(); await onManage?.('all'); return; }
+        const manage = event.target.closest('[data-manage]');
+        if (manage) { hide(); await onManage?.(manage.dataset.manage); return; }
         const button = event.target.closest('[data-app]');
         if (!button) return;
         hide();
@@ -88,7 +108,7 @@ export function createApplicationLauncher({ onSelect }) {
         if (!menu.contains(event.target) && !trigger.contains(event.target)) hide();
     });
     window.addEventListener('resize', hide);
-    return { hide };
+    return { hide, update };
 }
 
 export function createHunyuanPanel({ onClose, onAgent }) {

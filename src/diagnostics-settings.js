@@ -1,6 +1,10 @@
 import './diagnostics-settings.css';
+import relaySites from '../shared/relay-sites.cjs';
 
 function createReportDialog(api) {
+    const primarySite = relaySites.PRIMARY_SITE;
+    const primaryInfo = relaySites.SITES[primarySite];
+    const primaryOption = `<option value="${primarySite}">${primaryInfo.name} · ${new URL(primaryInfo.origin).hostname}</option>`;
     const dialog = document.createElement('dialog');
     dialog.id = 'diagnosticsReportDialog';
     dialog.setAttribute('aria-labelledby', 'diagnosticsReportTitle');
@@ -9,7 +13,7 @@ function createReportDialog(api) {
             <button type="button" data-report-close title="关闭" aria-label="关闭"><svg class="flow-icon flow-icon-sm"><use href="./icons/flow-icons.svg#icon-close"></use></svg></button></div>
         <label>错误记录<select name="errorRecord" aria-label="错误记录"></select></label>
         <div class="diagnostics-report-context"></div>
-        <label>使用站点<select name="site" aria-label="使用站点"><option value="unknown">未识别 / 其他</option><option value="art">art.ravenhash.org</option><option value="cart">cart.ravenhash.org</option></select></label>
+        <label>使用站点<select name="site" aria-label="使用站点"><option value="unknown">未识别 / 其他</option>${primaryOption}</select></label>
         <label>问题说明<textarea name="description" maxlength="4000" rows="4" placeholder="发生问题时的操作和预期结果"></textarea></label>
         <label>联系方式（选填）<input name="contact" maxlength="200" autocomplete="off" placeholder="邮箱、微信或其他联系方式"></label>
         <p class="diagnostics-report-disclosure">包含错误记录、任务参数和客户端环境；密钥、提示词和素材内容会被隐藏。</p>
@@ -30,7 +34,7 @@ function createReportDialog(api) {
     let draft;
     let records = [];
     let loading = 0;
-    const siteValue = value => ['art', 'cart'].includes(value) ? value : 'unknown';
+    const siteValue = value => ['vids', 'ai', 'art', 'cart'].includes(value) ? value : 'unknown';
     const contextKey = context => context?.requestId ? `request:${context.requestId}`
         : context?.clientTaskId ? `client:${context.clientTaskId}` : context?.taskId ? `task:${context.taskId}`
             : context?.reportSubmissionId ? `submission:${context.reportSubmissionId}`
@@ -81,6 +85,14 @@ function createReportDialog(api) {
         receipt.querySelector('code').textContent = draft.receipt?.reportId || '';
     };
     const renderDraft = () => {
+        site.querySelectorAll('[data-retired-site]').forEach(option => option.remove());
+        if (draft.site === 'art' || draft.site === 'cart') {
+            const retired = document.createElement('option');
+            retired.value = draft.site;
+            retired.textContent = `${draft.site}.ravenhash.org（已退役）`;
+            retired.setAttribute('data-retired-site', 'true');
+            site.appendChild(retired);
+        }
         description.value = draft.description;
         contact.value = draft.contact;
         site.value = draft.site;
@@ -139,6 +151,13 @@ function createReportDialog(api) {
         try {
             const data = await api.summary();
             if (loading !== currentLoad) return;
+            if (!draft.input) saveDraft();
+            const pendingDraft = !draft.input ? {
+                description: draft.description,
+                contact: draft.contact,
+                site: draft.site,
+                siteOverride: draft.siteOverride
+            } : null;
             for (const saved of data.submissions || []) {
                 const savedContext = { ...saved.context, requestId: saved.requestId || saved.context?.requestId,
                     site: saved.site, reportSubmissionId: saved.submissionId };
@@ -173,6 +192,14 @@ function createReportDialog(api) {
                 : `${entry.time?.slice(11, 19) || ''} ${entry.model || entry.event || ''} ${entry.error || entry.code || ''}`.trim().slice(0, 110), String(index))));
             if (!draft.input) {
                 draft.context = selected;
+                if (pendingDraft) {
+                    draft.description = pendingDraft.description;
+                    draft.contact = pendingDraft.contact;
+                    if (pendingDraft.siteOverride) {
+                        draft.site = pendingDraft.site;
+                        draft.siteOverride = true;
+                    }
+                }
                 if (!draft.siteOverride) draft.site = siteValue(selected.site);
             }
             if (data.storageError) draft.status = data.storageError;

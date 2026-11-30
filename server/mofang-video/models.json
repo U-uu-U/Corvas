@@ -1,0 +1,4 @@
+[
+  {"model":"sd2.5-n","label":"Seedance 2.5 N","resolution":"720p","costCny":4,"saleCny":8},
+  {"model":"sd2.5-nb","label":"Seedance 2.5 NB","resolution":"1080p","costCny":10,"saleCny":20}
+]

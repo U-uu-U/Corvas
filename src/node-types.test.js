@@ -42,6 +42,18 @@ function trackedNodeContext(t, kind, model, generate) {
     return { calls, tasks, updates, failures, ctx };
 }
 
+test('image outputs carry every downloaded image dimension to the canvas landing contract', async t => {
+    const images = [{ filePath: 'C:/output/wide.png', width: 3840, height: 2160 },
+        { filePath: 'C:/output/tall.png', width: 1200, height: 2400 }];
+    const h = trackedNodeContext(t, 'image', 'gpt-image-2', async () => ({ images,
+        filePaths: images.map(image => image.filePath), item: { id: 'first', width: 211, height: 264 } }));
+    const result = await helpers.NODE_TYPES.image.execute({}, { prompt: 'dimension fixture', count: 1 }, h.ctx);
+    assert.deepEqual(result._batchResults.map(output => [output._resultItem.pixelWidth, output._resultItem.pixelHeight]),
+        [[3840, 2160], [1200, 2400]]);
+    assert.equal(result._batchResults[0]._resultItem.id, 'first');
+    assert.equal(result._batchResults[1]._resultItem.id, undefined);
+});
+
 test('reference image generation skips a mismatched planner but still sends the image request', async t => {
     const h = trackedNodeContext(t, 'image', 'gpt-image-2', async () => ({ filePath: 'C:/output/fixture.png' }));
     window.flowCanvas.ai = { planImageEdit: async () => assert.fail('Image API must not be used for planning') };

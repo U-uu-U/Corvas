@@ -1,8 +1,13 @@
-const { app, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const { RelayAccountDelivery } = require('../electron-main/relay-account-link.cjs');
 
 const configUrl = process.env.FLOW_API_CATALOG_SMOKE_URL;
 if (!configUrl || new URL(configUrl).hostname !== '127.0.0.1') throw new Error('Local CONFIG fixture required');
-globalThis.apiCatalogSmoke = { fetchModelsCalls: 0, blockedRequests: [], openedSites: [], openedUrls: [], rendererErrors: [] };
+globalThis.apiCatalogSmoke = { fetchModelsCalls: 0, blockedRequests: [], openedSites: [], openedUrls: [], openedRelayPages: [], rendererErrors: [] };
+const accountDelivery = new RelayAccountDelivery({ timeout: 15000 });
+globalThis.apiCatalogSmoke.deliverAccount = account => accountDelivery.send(BrowserWindow.getAllWindows()
+    .find(window => /index\.html|127\.0\.0\.1:15321/.test(window.webContents.getURL()))?.webContents, account);
+ipcMain.on('relay-account:complete', (event, id, result) => accountDelivery.complete(event.sender, id, result));
 app.on('web-contents-created', (_event, web) => web.on('console-message', (_event, level, message) => {
     if (level >= 2) globalThis.apiCatalogSmoke.rendererErrors.push(message);
 }));
@@ -13,6 +18,9 @@ ipcMain.handle = (channel, listener) => handle(channel, channel === 'ai:fetchMod
     globalThis.apiCatalogSmoke.fetchModelsCalls++;
     if (globalThis.apiCatalogSmoke.modelFetchResult) return globalThis.apiCatalogSmoke.modelFetchResult;
     throw new Error('API catalog smoke must never fetch provider models');
+} : channel === 'relay-browser:open' ? (_event, options) => {
+    globalThis.apiCatalogSmoke.openedRelayPages.push(options);
+    return { opened: true };
 } : channel === 'shell:openRavenHash' ? (event, site) => {
     globalThis.apiCatalogSmoke.openedSites.push(site);
     return listener(event, site);

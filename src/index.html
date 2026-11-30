@@ -556,6 +556,13 @@
                         <section class="config-update-settings" aria-labelledby="configUpdateHeading">
                             <div class="agent-settings-section-head"><strong id="configUpdateHeading">模型配置 CONFIG</strong><span id="configUpdateVersion">读取配置中</span></div>
                             <p id="configUpdateAuto" class="app-update-mode"></p>
+                            <div class="config-url-row">
+                                <input id="configUpdateUrlInput" type="url" class="agent-setting-input" aria-label="CONFIG 更新地址" placeholder="https://vids.ravenhash.org/config">
+                                <button id="configUpdateSaveUrlBtn" type="button">保存并同步</button>
+                            </div>
+                            <div class="config-url-presets">
+                                <button type="button" class="config-url-preset" data-config-url-preset="https://vids.ravenhash.org/config">企业站默认</button>
+                            </div>
                             <p id="configUpdateStatus" role="status" aria-live="polite"></p>
                             <p id="configUpdateCheckedAt" class="app-update-mode"></p>
                             <div class="app-update-actions"><button id="configUpdateAction" type="button"><svg class="flow-icon flow-icon-sm" aria-hidden="true"><use href="./icons/flow-icons.svg#icon-replace"></use></svg><span>立即同步</span></button></div>
@@ -692,10 +699,9 @@
                         <div class="agent-setting-group">
                             <label class="agent-setting-label">快速模板</label>
                             <div class="agent-template-chips">
-                                <button class="agent-template-chip" data-template="ravenhash-text">RavenHash Text</button>
-                                <button class="agent-template-chip" data-template="ravenhash">RavenHash Image</button>
-                                <button class="agent-template-chip" data-template="ravenhash-video">RavenHash Video</button>
-                                <button class="agent-template-chip" data-template="ravenhash-video-cart">RavenHash 新站</button>
+                                <button class="agent-template-chip" data-template="enterprise-video">企业站 视频</button>
+                                <button class="agent-template-chip" data-template="enterprise-image">企业站 生图</button>
+                                <button class="agent-template-chip" data-template="enterprise-text">企业站 文字</button>
                             </div>
                         </div>
 

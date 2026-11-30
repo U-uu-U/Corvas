@@ -131,6 +131,9 @@ function readReceipt(dataDir, receiptId) {
 }
 
 function validateConfig(validator, config) {
+    if (validator.mode && validator.mode !== 'schema' && process.env.ALLOW_DEGRADED_VALIDATOR !== '1') {
+        fail('VALIDATION_FAILED', 'Refusing to publish with degraded validator; install ajv or set ALLOW_DEGRADED_VALIDATOR=1');
+    }
     const result = validator.validate(config);
     if (!result.ok) fail('VALIDATION_FAILED', 'Configuration failed validation; no changes were published');
 }

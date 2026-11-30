@@ -3,11 +3,15 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { SITES, identifier, publicTask } = require('./relay-browser-contract.cjs');
-const { listRelayAccounts, resolveRelayAccounts } = require('./relay-account-link.cjs');
+const { listRelayAccounts, resolveRelayAccounts, createRelayAccount, requestAccountJson } = require('./relay-account-link.cjs');
 const { RelaySessionStore, sessionStorageScript, restoreSessionCookies, restoreSessionStorage } = require('./relay-session-store.cjs');
 
 const fail = message => Object.assign(new Error(message), { publicMessage: message });
 const MAX_BYTES = 512 * 1024 * 1024;
+const ACCOUNT_CHECK_INTERVAL_MS = 60000;
+const ACCOUNT_RETRY_INTERVAL_MS = 10000;
+const DESTINATION_PATHS = Object.freeze({ home: 'homePath', logs: 'logsPath', login: 'loginPath', register: 'registerPath', keys: 'keysPath' });
+const isSelectedAccount = account => account.selected === true || account.selected !== false && account.enabled !== false;
 
 async function bounded(work, milliseconds = 10000) {
     let timer;
@@ -19,8 +23,8 @@ async function bounded(work, milliseconds = 10000) {
 }
 
 class RelayBrowser {
-    constructor({ BrowserWindow, BrowserView, session, shell, directory, importer, sites = SITES, onAccount, onSelectAccounts, getLinkedAccounts, onState, safeStorage }) {
-        Object.assign(this, { BrowserWindow, BrowserView, session, shell, directory, importer, sites, onAccount, onSelectAccounts, getLinkedAccounts, onState });
+    constructor({ BrowserWindow, BrowserView, session, shell, directory, importer, sites = SITES, onAccount, onSelectAccounts, getLinkedAccounts, onState, safeStorage, now = Date.now, createAccount = createRelayAccount }) {
+        Object.assign(this, { BrowserWindow, BrowserView, session, shell, directory, importer, sites, onAccount, onSelectAccounts, getLinkedAccounts, onState, now, createAccount });
         this.sessionStore = new RelaySessionStore({ directory, safeStorage });
         this.restoringSites = new Set();
         this.loggedOutSites = new Set();
@@ -37,15 +41,18 @@ class RelayBrowser {
         this.status = '';
         this.accountStates = new Map();
         this.accountAuth = new Map();
-        this.accountChecks = new Set();
-        this.accountManualPending = new Set();
+        this.accountChecks = new Map();
+        this.accountRetryAt = new Map();
+        this.accountSelectionPending = new Set();
+        this.accountEntryDestinations = new Map();
         this.capturedAuth = new Map();
+        this.capturedUserId = new Map();
         this.preferences = {};
         this.preferenceFile = path.join(directory, 'relay-browser.json');
         try {
             const saved = JSON.parse(fs.readFileSync(this.preferenceFile, 'utf8'));
             this.preferences = saved;
-            if (Object.hasOwn(sites, saved.site)) this.site = saved.site;
+            if (Object.hasOwn(sites, saved.site) && sites[saved.site].active !== false) this.site = saved.site;
         } catch { /* First launch starts with the site picker. */ }
     }
 
@@ -59,7 +66,7 @@ class RelayBrowser {
     }
 
     snapshot() {
-        return { site: this.site || this.preferences.site || null, onboardingSkipped: this.preferences.onboardingSkipped === true,
+        return { site: this.site || (Object.hasOwn(this.sites, this.preferences.site) && this.sites[this.preferences.site].active !== false ? this.preferences.site : null), onboardingSkipped: this.preferences.onboardingSkipped === true,
             accounts: Object.fromEntries(this.accountStates) };
     }
 
@@ -71,9 +78,32 @@ class RelayBrowser {
         fs.renameSync(temporary, this.preferenceFile);
     }
 
+    keyCreationState(site) {
+        return {
+            get: userId => {
+                const records = this.preferences.pendingKeyCreations?.[site] || {};
+                return Object.hasOwn(records, userId) ? records[userId] : null;
+            },
+            set: (userId, record) => {
+                const records = { ...(this.preferences.pendingKeyCreations?.[site] || {}) };
+                if (record === null) delete records[userId];
+                else {
+                    if (record?.name !== 'Corvas' || record.pending !== true || !Number.isFinite(Date.parse(record.startedAt))) {
+                        throw fail('专用 Key 创建状态无效，请重新连接');
+                    }
+                    records[userId] = { name: 'Corvas', pending: true, startedAt: record.startedAt };
+                }
+                this.savePreferences({ pendingKeyCreations: { ...this.preferences.pendingKeyCreations, [site]: records } });
+            }
+        };
+    }
+
     skipOnboarding() { this.savePreferences({ onboardingSkipped: true }); return this.snapshot(); }
 
-    async open({ site, taskId, clientTaskId, login = false } = {}) {
+    async open({ site, taskId, clientTaskId, login = false, refresh = false, destination } = {}) {
+        if (destination !== undefined && !Object.hasOwn(DESTINATION_PATHS, destination)) throw fail('站点页面无效');
+        const selectedSite = site || this.site;
+        if (destination && selectedSite && !this.sites[selectedSite]?.[DESTINATION_PATHS[destination]]) throw fail('该站点暂未配置此页面');
         if (this.windowClosing) await this.windowClosing;
         if (!this.window || this.window.isDestroyed()) {
             this.window = new this.BrowserWindow({ width: 1280, height: 880, minWidth: 620, minHeight: 500,
@@ -98,11 +128,18 @@ class RelayBrowser {
             this.window.on('closed', () => {
                 clearInterval(this.accountTimer);
                 this.accountAuth.clear(); this.accountStates.clear();
+                this.accountRetryAt.clear();
+                this.accountSelectionPending.clear();
+                this.accountEntryDestinations.clear();
                 this.capturedAuth.clear();
+                this.capturedUserId.clear();
                 for (const view of this.views.values()) if (!view.webContents.isDestroyed()) view.webContents.close();
                 this.views.clear(); this.window = null;
+                this.send();
             });
             await this.window.loadFile(path.join(__dirname, 'relay-browser.html'));
+            if (!this.window || this.window.isDestroyed()) return { opened: false };
+            clearInterval(this.accountTimer);
             this.accountTimer = setInterval(() => {
                 for (const site of this.views.keys()) void this.saveSession(site);
                 if (this.onAccount) void this.checkAccount();
@@ -110,10 +147,11 @@ class RelayBrowser {
         }
         if (this.window.isMinimized()) this.window.restore();
         this.window.show(); this.window.focus();
-        if (site || this.site) await this.selectSite(site || this.site, { selectKeys: login });
+        if (destination) this.focus = null;
+        if (selectedSite) await this.selectSite(selectedSite, { selectKeys: login, refresh, destination });
         if (taskId) {
             this.focus = { site: this.site, taskId: identifier(taskId), clientTaskId: clientTaskId || null };
-            void this.navigate('/task-logs');
+            void this.navigate(this.sites[this.site].logsPath);
         }
         this.send();
         return { opened: true };
@@ -133,8 +171,18 @@ class RelayBrowser {
         try { return new URL(value).origin === this.sites[site].origin; } catch { return false; }
     }
 
-    async selectSite(site, { selectKeys = false } = {}) {
-        if (!Object.hasOwn(this.sites, site)) throw fail('请选择生图站、视频站或企业站');
+    async selectSite(site, { selectKeys = false, refresh = false, destination } = {}) {
+        const defaultName = Object.values(this.sites).find(item => item.active !== false)?.name || '企业站';
+        if (!Object.hasOwn(this.sites, site)) throw fail(`请选择${defaultName}`);
+        if (selectKeys && this.sites[site].active === false) throw fail(`该站点已暂时下架，请连接${defaultName}`);
+        if (destination !== undefined && !Object.hasOwn(DESTINATION_PATHS, destination)) throw fail('站点页面无效');
+        const route = destination ? this.sites[site][DESTINATION_PATHS[destination]] : this.sites[site].homePath || '/dashboard';
+        if (!route) throw fail('该站点暂未配置此页面');
+        const authEntry = destination === 'login' || destination === 'register';
+        if (authEntry) {
+            this.accountSelectionPending.add(site);
+            this.accountEntryDestinations.set(site, destination);
+        } else if (selectKeys || destination) this.accountEntryDestinations.delete(site);
         if (site !== this.site) this.focus = null;
         this.site = site;
         this.savePreferences({ site });
@@ -160,7 +208,7 @@ class RelayBrowser {
             const navigated = () => {
                 if (this.focus?.site !== site || !this.sameOrigin(site, web.getURL())) return;
                 const pathname = new URL(web.getURL()).pathname;
-                if (['/', '/dashboard', '/home', '/home-pro'].includes(pathname)) void this.navigate('/task-logs');
+                if (['/', '/dashboard', '/home', '/home-pro'].includes(pathname)) void this.navigate(this.sites[site].logsPath);
             };
             web.on('did-navigate-in-page', navigated);
             web.on('did-finish-load', navigated);
@@ -178,89 +226,185 @@ class RelayBrowser {
                 await restoreSessionCookies(browserSession, saved, this.sites[site].origin);
             } catch { this.sessionErrors.set(site, '登录状态未能恢复，请检查系统凭据服务'); }
             try {
-                await web.loadURL(this.sites[site].origin + (this.sites[site].homePath || '/dashboard'));
+                await web.loadURL(this.sites[site].origin + route);
                 if (this.views.get(site) === view && this.sameOrigin(site, web.getURL())
                     && await restoreSessionStorage(web, saved, this.sites[site].origin)) {
-                    await web.loadURL(this.sites[site].origin + (this.sites[site].homePath || '/dashboard'));
+                    await web.loadURL(this.sites[site].origin + route);
                 }
             } catch (error) { if (error.code !== 'ERR_ABORTED') this.send('网页打开失败，请刷新重试'); }
             finally { this.restoringSites.delete(site); }
-        }
+        } else if (destination) await this.navigate(route, { reuseCurrent: authEntry });
         this.layout(); this.send();
-        void this.checkAccount(selectKeys);
+        // Auth pages own the sign-in flow. Polling still resumes the requested Key
+        // selection after login, but must not redirect registration to sign-in.
+        void this.checkAccount(selectKeys && !authEntry, { force: refresh, allowSelection: !refresh });
     }
 
     async readAccountAuth(site, web) {
         if (!web || web.isDestroyed() || !this.sameOrigin(site, web.getURL())) return '';
-        if (site === 'ai') return this.capturedAuth.get(site) || '';
+        if (site === 'ai') return this.capturedAuth.get(site) || (this.capturedUserId.has(site) ? `cookie:${this.capturedUserId.get(site)}` : '');
+        if (site === 'vids') {
+            const stored = await bounded(web.executeJavaScript("localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token') || ''")).catch(() => '');
+            if (web.isDestroyed() || !this.sameOrigin(site, web.getURL())) return '';
+            const token = (typeof stored === 'string' && stored.trim()) || this.capturedAuth.get(site) || '';
+            return typeof token === 'string' && token.length <= 16384 ? token : '';
+        }
         const token = await bounded(web.executeJavaScript("sessionStorage.getItem('token') || localStorage.getItem('token') || ''"));
         if (web.isDestroyed() || !this.sameOrigin(site, web.getURL())) return '';
         return typeof token === 'string' && token.length <= 16384 ? token : '';
     }
 
-    async checkAccount(manual = false) {
-        const site = this.site, web = this.views.get(site)?.webContents;
-        if (!this.onAccount || !site || !web || this.restoringSites.has(site)) return;
-        if (this.accountChecks.has(site)) {
-            if (manual && this.accountStates.get(site)?.state !== 'selecting') this.accountManualPending.add(site);
+    async refresh(site = this.site || this.preferences.site) {
+        const defaultName = Object.values(this.sites).find(item => item.active !== false)?.name || '企业站';
+        if (!Object.hasOwn(this.sites, site) || this.sites[site].active === false) throw fail(`请选择${defaultName}`);
+        if (!this.views.has(site)) {
+            await this.open({ site, refresh: true });
+            await this.accountChecks.get(site);
+        } else await this.checkAccount(false, { site, force: true, allowSelection: false });
+        return this.snapshot();
+    }
+
+    async checkAccount(manual = false, { site = this.site, force = false, allowSelection = true } = {}) {
+        const web = this.views.get(site)?.webContents;
+        if (!this.onAccount || !site || !web || this.sites[site]?.active === false || this.restoringSites.has(site)) return;
+        const pending = this.accountChecks.get(site);
+        if (pending) {
+            if (!manual && !force) return;
+            const selecting = this.accountStates.get(site)?.state === 'selecting';
+            await pending;
+            if ((manual || force) && !selecting && this.views.get(site)?.webContents === web && !web.isDestroyed()) {
+                return this.checkAccount(manual, { site, force, allowSelection });
+            }
             return;
         }
-        this.accountChecks.add(site);
+        const work = this.checkAccountNow(site, web, { manual, force, allowSelection });
+        this.accountChecks.set(site, work);
+        try { await work; }
+        finally { if (this.accountChecks.get(site) === work) this.accountChecks.delete(site); }
+    }
+
+    async checkAccountNow(site, web, { manual, force, allowSelection }) {
+        let auth, userId, fingerprint;
+        let authenticated = null;
+        let selecting = false;
+        const stillCurrent = async () => this.views.get(site)?.webContents === web && !web.isDestroyed()
+            && (!selecting || this.site === site)
+            && (auth === undefined || await this.readAccountAuth(site, web) === auth)
+            && (userId === undefined || (this.capturedUserId.get(site) || '') === userId);
         try {
-            const auth = await this.readAccountAuth(site, web);
+            auth = await this.readAccountAuth(site, web);
             if (!auth) {
                 if (this.accountAuth.has(site)) this.forgetSession(site);
                 this.accountAuth.delete(site);
-                this.accountStates.set(site, { state: 'signed-out', message: '请先登录站点' });
+                this.accountRetryAt.delete(site);
+                this.accountStates.set(site, { state: 'signed-out', authenticated: false, message: '请先登录站点' });
                 if (site === this.site) this.send();
-                if (manual) void this.navigate(this.sites[site].loginPath || '/login');
+                if (manual) {
+                    this.accountSelectionPending.add(site);
+                    const route = this.accountEntryDestinations.get(site) === 'register' ? this.sites[site].registerPath : this.sites[site].loginPath;
+                    void this.navigate(route || '/login', { reuseCurrent: true });
+                }
                 return;
             }
-            const fingerprint = crypto.createHash('sha256').update(auth).digest('hex');
-            if (!manual && this.accountAuth.get(site) === fingerprint) return;
-            this.accountAuth.set(site, fingerprint);
-            this.loggedOutSites.delete(site);
-            this.accountStates.set(site, { state: 'connecting', message: '正在读取 API Key' });
+            manual ||= allowSelection && this.accountSelectionPending.has(site);
+            userId = this.capturedUserId.get(site) || '';
+            fingerprint = crypto.createHash('sha256').update(`${auth}\n${userId}`).digest('hex');
+            const previousCheck = this.accountAuth.get(site);
+            const retry = this.accountRetryAt.get(site);
+            if (!manual && !force && ((previousCheck?.fingerprint === fingerprint && this.now() - previousCheck.checkedAt < ACCOUNT_CHECK_INTERVAL_MS)
+                || (retry?.fingerprint === fingerprint && this.now() < retry.at))) return;
+            const previousState = this.accountStates.get(site);
+            this.accountStates.set(site, { ...(previousCheck?.fingerprint === fingerprint ? previousState : {}),
+                state: 'connecting', message: '正在核对登录账户和 API Key' });
             if (site === this.site) this.send();
-            const stillCurrent = async () => this.site === site && this.views.get(site)?.webContents === web
-                && !web.isDestroyed() && await this.readAccountAuth(site, web) === auth;
-            const options = { site, origin: this.sites[site].origin, session: web.session, auth, stillCurrent };
+            const options = { site, origin: this.sites[site].origin, session: web.session,
+                auth: auth.startsWith('cookie:') ? '' : auth, userId, stillCurrent,
+                onAuthenticated: profile => {
+                    authenticated = { ...profile, checkedAt: new Date(this.now()).toISOString() };
+                    this.accountEntryDestinations.delete(site);
+                    this.loggedOutSites.delete(site);
+                } };
             const catalog = await listRelayAccounts(options);
-            const previous = this.getLinkedAccounts?.(site, catalog.userId) || [];
+            if (!await stillCurrent()) return;
+            const previous = (this.getLinkedAccounts?.(site, catalog.userId) || []).filter(isSelectedAccount);
             const linked = new Set(previous.map(account => account.tokenId));
             const alreadySeen = this.preferences.keyPickerSeen?.[site] === catalog.userId;
-            if (manual || (!alreadySeen && !linked.size)) {
+            let unavailableTokens = [];
+            if (manual || (allowSelection && !alreadySeen && !linked.size)) {
+                selecting = true;
                 if (!this.onSelectAccounts) throw fail('请重启画布后选择 API Key');
+                this.accountSelectionPending.delete(site);
                 this.savePreferences({ keyPickerSeen: { ...this.preferences.keyPickerSeen, [site]: catalog.userId } });
-                this.accountStates.set(site, { state: 'selecting', username: catalog.username, message: '等待选择 API Key' });
-                this.accountManualPending.delete(site);
+                this.accountStates.set(site, { state: 'selecting', authenticated: true, userId: catalog.userId, username: catalog.username, message: '等待选择 API Key' });
                 this.send();
-                const tokenIds = await this.onSelectAccounts({ ...catalog, tokens: catalog.tokens.map(token => ({ ...token, imported: linked.has(token.id) })) });
+                const selection = await this.onSelectAccounts({ ...catalog, tokens: catalog.tokens.map(token => ({ ...token, imported: linked.has(token.id) })) });
                 if (!await stillCurrent()) return;
-                if (tokenIds?.length) {
-                    const accounts = await resolveRelayAccounts(options, { userId: catalog.userId, tokenIds });
+                if (selection !== null && selection !== undefined) {
+                    let tokenIds, accounts;
+                    this.accountStates.set(site, { ...authenticated, state: 'connecting', authenticated: true,
+                        userId: catalog.userId, username: catalog.username,
+                        message: selection?.create === true ? '正在创建画布专用 Key' : '正在连接所选 Key' });
+                    this.send();
+                    if (selection?.create === true && !Array.isArray(selection)) {
+                        if (!['ai', 'vids'].includes(site) || catalog.tokens.length) throw fail('此账户已有 API Key，请重新选择需要绑定的 Key');
+                        const account = await this.createAccount({ ...options, creationState: this.keyCreationState(site) });
+                        if (!await stillCurrent()) return;
+                        if (account?.site !== site || account.userId !== catalog.userId || typeof account.tokenId !== 'string') throw fail('登录账户已变化，请重新连接');
+                        accounts = [account]; tokenIds = [account.tokenId];
+                        catalog.tokens.push({ id: account.tokenId, enabled: true });
+                    } else {
+                        if (!Array.isArray(selection)) throw fail('API Key 选择无效，请重试');
+                        tokenIds = selection;
+                        accounts = tokenIds.length ? await resolveRelayAccounts(options, { userId: catalog.userId, tokenIds }) : [];
+                    }
                     if (!await stillCurrent()) return;
-                    await this.onAccount(accounts);
-                    accounts.forEach(account => linked.add(account.tokenId));
+                    this.accountStates.set(site, { ...this.accountStates.get(site), message: '正在同步模型权限' });
+                    this.send();
+                    await this.onAccount({ mode: 'selection', site, userId: catalog.userId, accounts, tokenIds, unavailableTokens: [] });
+                    const creation = this.keyCreationState(site);
+                    const pendingCreation = creation.get(catalog.userId);
+                    if (pendingCreation && accounts.some(account => account.tokenName === pendingCreation.name)) creation.set(catalog.userId, null);
                 }
+            } else if (linked.size) {
+                const current = new Map(catalog.tokens.map(token => [token.id, token]));
+                const tokenIds = [...linked];
+                const availableIds = tokenIds.filter(id => current.get(id)?.enabled);
+                unavailableTokens = tokenIds.filter(id => !current.get(id)?.enabled).map(id => ({ id,
+                    reason: current.get(id)?.reason || '该 Key 已从站点删除' }));
+                const accounts = availableIds.length ? await resolveRelayAccounts(options, { userId: catalog.userId, tokenIds: availableIds }) : [];
+                if (!await stillCurrent()) return;
+                await this.onAccount({ mode: 'refresh', site, userId: catalog.userId, accounts, tokenIds, unavailableTokens });
             }
-            this.accountStates.set(site, { state: linked.size ? 'connected' : 'signed-in', username: catalog.username,
-                message: linked.size ? `已导入 ${linked.size} 个 API Key` : '已登录，尚未导入 API Key' });
+            if (!await stillCurrent()) return;
+            const availableIds = new Set(catalog.tokens.filter(token => token.enabled).map(token => token.id));
+            const saved = (this.getLinkedAccounts?.(site, catalog.userId) || []).filter(account => account.enabled !== false);
+            const linkedCount = new Set(saved.filter(account => availableIds.has(account.tokenId)).map(account => account.tokenId)).size;
+            const checkedAt = this.now();
+            this.accountAuth.set(site, { fingerprint, checkedAt });
+            this.accountRetryAt.delete(site);
+            this.loggedOutSites.delete(site);
+            this.accountStates.set(site, { state: linkedCount ? 'connected' : 'signed-in', authenticated: true, userId: catalog.userId,
+                username: catalog.username, checkedAt: new Date(checkedAt).toISOString(), linkedCount,
+                availableKeyCount: availableIds.size, unavailableCount: unavailableTokens.length,
+                message: linkedCount ? `已连接 ${linkedCount} 个 API Key` : '已登录，尚未连接可用 API Key' });
             await this.saveSession(site);
         } catch (error) {
+            if (!await stillCurrent().catch(() => false)) return;
+            this.accountAuth.delete(site);
+            this.accountRetryAt.set(site, { fingerprint, at: this.now() + ACCOUNT_RETRY_INTERVAL_MS });
             if (error.code === 'RELAY_AUTH_EXPIRED') this.forgetSession(site);
-            this.accountStates.set(site, { state: 'error', message: error.publicMessage || '连接未完成，请点击连接画布重试' });
+            const verified = error.code !== 'RELAY_AUTH_EXPIRED' && authenticated;
+            this.accountStates.set(site, { state: error.code === 'RELAY_AUTH_EXPIRED' ? 'signed-out' : 'error',
+                authenticated: Boolean(verified), ...(verified || {}),
+                ...(error.code ? { errorCode: error.code } : {}), message: error.publicMessage || '连接未完成，请点击连接画布重试' });
         } finally {
-            this.accountChecks.delete(site);
             if (site === this.site) this.send();
-            if (this.accountManualPending.delete(site) && site === this.site && this.views.get(site)?.webContents === web && !web.isDestroyed()) {
-                void this.checkAccount(true);
-            }
         }
     }
 
     forgetSession(site) {
         this.loggedOutSites.add(site);
+        this.accountAuth.delete(site);
         const auth = this.capturedAuth.get(site);
         if (auth) this.logoutAuth.set(site, crypto.createHash('sha256').update(auth).digest('hex'));
         try { this.sessionStore.clear(site); }
@@ -298,10 +442,13 @@ class RelayBrowser {
         }));
     }
 
-    async navigate(route) {
+    async navigate(route, { reuseCurrent = false } = {}) {
         const web = this.views.get(this.site)?.webContents;
         if (!web) return;
-        try { await web.loadURL(`${this.sites[this.site].origin}${route}`); }
+        const destination = `${this.sites[this.site].origin}${route}`;
+        if (reuseCurrent && this.sameOrigin(this.site, web.getURL())
+            && new URL(web.getURL()).pathname.replace(/\/$/, '') === new URL(destination).pathname.replace(/\/$/, '')) return;
+        try { await web.loadURL(destination); }
         catch (error) { if (error.code !== 'ERR_ABORTED') this.send('网页打开失败，请刷新重试'); }
     }
 
@@ -313,10 +460,15 @@ class RelayBrowser {
                 if (web && !web.isDestroyed() && details.webContentsId === web.id && frame
                     && frame.processId === web.mainFrame.processId && frame.routingId === web.mainFrame.routingId
                     && this.sameOrigin(site, frame.url) && this.sameOrigin(site, web.getURL())) {
-                    if (['/api/user/auth/logout', '/api/v1/auth/logout'].includes(new URL(details.url).pathname)) {
+                    if (['/api/user/auth/logout', '/api/user/logout', '/api/v1/auth/logout'].includes(new URL(details.url).pathname)) {
                         this.forgetSession(site);
                         this.capturedAuth.delete(site); this.accountAuth.delete(site);
-                    } else if (site === 'ai') {
+                        this.capturedUserId.delete(site);
+                    } else if (site === 'ai' || site === 'vids') {
+                        if (site === 'ai') {
+                            const userId = Object.entries(details.requestHeaders).find(([key]) => key.toLowerCase() === 'new-api-user')?.[1];
+                            if (typeof userId === 'string' && /^[1-9]\d{0,15}$/.test(userId)) this.capturedUserId.set(site, userId);
+                        }
                         const value = Object.entries(details.requestHeaders).find(([key]) => key.toLowerCase() === 'authorization')?.[1];
                         if (typeof value === 'string' && /^Bearer [^\s]{1,16384}$/.test(value)) {
                             const auth = value.slice(7);
@@ -324,6 +476,9 @@ class RelayBrowser {
                                 this.capturedAuth.set(site, auth);
                                 this.loggedOutSites.delete(site);
                             }
+                        } else if (site === 'ai') {
+                            const userId = Object.entries(details.requestHeaders).find(([key]) => key.toLowerCase() === 'new-api-user')?.[1];
+                            if (typeof userId === 'string' && /^[1-9]\d{0,15}$/.test(userId)) this.capturedAuth.delete(site);
                         }
                     }
                 }
@@ -331,15 +486,16 @@ class RelayBrowser {
         });
         // Keep the station's own task UI. Only a canvas deep link adds an exact task
         // filter to its existing request; the toolbar makes that filter removable.
-        browserSession.webRequest.onBeforeRequest({ urls: [`${this.sites[site].origin}/api/v1/task_logs*`] }, (details, callback) => {
+        const taskRoute = site === 'ai' ? '/api/task/self' : (site === 'vids' ? '/api/v1/video-tasks' : '/api/v1/task_logs');
+        browserSession.webRequest.onBeforeRequest({ urls: [`${this.sites[site].origin}${taskRoute}*`] }, (details, callback) => {
             const url = new URL(details.url);
             const view = this.views.get(site);
-            if (url.pathname !== '/api/v1/task_logs' || details.webContentsId !== view?.webContents.id || details.method !== 'GET') {
+            if (url.pathname !== taskRoute || details.webContentsId !== view?.webContents.id || details.method !== 'GET') {
                 callback({}); return;
             }
             if (this.focus?.site === site) {
                 url.searchParams.set('task_id', this.focus.taskId);
-                for (const key of ['start_date', 'end_date', 'model', 'search_keyword']) url.searchParams.delete(key);
+                for (const key of ['start_date', 'end_date', 'start_timestamp', 'end_timestamp', 'model', 'search_keyword']) url.searchParams.delete(key);
                 if (url.href !== details.url) { callback({ redirectURL: url.href }); return; }
             }
             this.queries.set(site, url.search);
@@ -352,7 +508,10 @@ class RelayBrowser {
             const id = crypto.randomUUID();
             const directory = path.join(this.directory, 'relay-downloads');
             fs.mkdirSync(directory, { recursive: true });
-            const filePath = path.join(directory, `${id}.mp4`);
+            const filenameExt = /\.(mp4|webm|mov)$/i.exec(item.getFilename() || '')?.[1]?.toLowerCase();
+            const mimeExt = mime.includes('webm') ? 'webm' : mime.includes('quicktime') ? 'mov' : 'mp4';
+            const extension = filenameExt || mimeExt;
+            const filePath = path.join(directory, `${id}.${extension}`);
             item.setSavePath(`${filePath}.part`);
             const job = { id, site, item, status: 'downloading', filePath };
             this.jobs.set(id, job);
@@ -394,9 +553,65 @@ class RelayBrowser {
     }
 
     async matchTask(site, query, urls, focus, projectId) {
-        if (site === 'ai') return null;
         const web = this.views.get(site)?.webContents;
         if (!web || web.isDestroyed() || !this.sameOrigin(site, web.getURL())) return null;
+        if (site === 'ai') {
+            const captured = await this.readAccountAuth(site, web);
+            if (!captured) return null;
+            const userId = this.capturedUserId.get(site) || '';
+            const auth = captured.startsWith('cookie:') ? '' : captured;
+            const request = route => requestAccountJson(web.session, this.sites[site].origin, auth, route, undefined, userId);
+            const profile = await request('/api/user/self');
+            if (profile.success !== true || !profile.data?.id || (userId && String(profile.data.id) !== userId)) return null;
+            const search = new URLSearchParams(query);
+            if (focus?.taskId) {
+                search.set('task_id', focus.taskId);
+                search.set('p', '1'); search.set('page_size', '100');
+            } else {
+                if (!/^[1-9]\d{0,6}$/.test(search.get('p') || '')) search.set('p', '1');
+                if (!/^[1-9]\d*$/.test(search.get('page_size') || '') || Number(search.get('page_size')) > 100) search.set('page_size', '100');
+            }
+            const result = await request(`/api/task/self?${search}`);
+            const matches = (Array.isArray(result.data?.items) ? result.data.items : []).filter(row =>
+                String(row.user_id) === String(profile.data.id) && row.status === 'SUCCESS'
+                && typeof row.result_url === 'string' && urls.includes(row.result_url)
+                && (!focus?.taskId || row.task_id === focus.taskId));
+            if (result.success !== true || matches.length !== 1 || await this.readAccountAuth(site, web) !== captured) return null;
+            const row = matches[0];
+            return this.importer.prepare({ site, accountId: String(profile.data.id), index: 0, projectId,
+                clientTaskId: focus?.taskId === row.task_id ? focus.clientTaskId : null,
+                task: { logId: identifier(row.id), taskId: identifier(row.task_id), model: String(row.properties?.origin_model_name || ''),
+                    status: 'completed', count: 1, createdAt: new Date(row.submit_time * 1000).toISOString() } });
+        }
+        if (site === 'vids') {
+            const captured = await this.readAccountAuth(site, web);
+            if (!captured) return null;
+            const request = route => requestAccountJson(web.session, this.sites[site].origin, captured, route);
+            const profile = await request('/api/v1/auth/me');
+            if (profile.code !== 0 || !profile.data?.id) return null;
+            const search = new URLSearchParams(query);
+            if (focus?.taskId) {
+                search.set('task_id', focus.taskId);
+                search.set('page', '1'); search.set('page_size', '50');
+            } else {
+                if (!/^[1-9]\d{0,6}$/.test(search.get('page') || '')) search.set('page', '1');
+                if (!/^[1-9]\d*$/.test(search.get('page_size') || '') || Number(search.get('page_size')) > 100) search.set('page_size', '50');
+            }
+            const result = await request(`/api/v1/video-tasks?${search}`);
+            const rows = Array.isArray(result.data?.items) ? result.data.items : (Array.isArray(result.data) ? result.data : []);
+            const matches = rows.filter(row => {
+                const mediaUrl = row.result_url || row.content_url || row.content?.video_url || '';
+                return String(row.status || '').toLowerCase() === 'completed'
+                    && typeof mediaUrl === 'string' && urls.includes(mediaUrl)
+                    && (!focus?.taskId || row.task_id === focus.taskId);
+            });
+            if (result.code !== 0 || matches.length !== 1 || await this.readAccountAuth(site, web) !== captured) return null;
+            const row = matches[0];
+            return this.importer.prepare({ site, accountId: String(profile.data.id), index: 0, projectId,
+                clientTaskId: focus?.taskId === row.task_id ? focus.clientTaskId : null,
+                task: { logId: identifier(row.id || row.task_id), taskId: identifier(row.task_id), model: String(row.model || '').slice(0, 200),
+                    status: 'completed', count: 1, createdAt: String(row.created_at || new Date().toISOString()) } });
+        }
         const token = await bounded(web.executeJavaScript("sessionStorage.getItem('token') || localStorage.getItem('token') || ''"));
         if (typeof token !== 'string' || !token || token.length > 16384) return null;
         const response = await web.session.fetch(`${this.sites[site].origin}/api/v1/task_logs${query}`, {

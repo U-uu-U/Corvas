@@ -3,6 +3,7 @@ const { SITES } = require('../shared/relay-sites.cjs');
 function relaySite(value) {
     try {
         const url = new URL(value);
+        if (url.origin === 'https://cart.ravenhash.org') return 'cart'; // Historical task identity only.
         return Object.keys(SITES).find(site => url.origin === SITES[site].origin) || null;
     } catch { return null; }
 }

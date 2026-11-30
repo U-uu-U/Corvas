@@ -999,6 +999,7 @@ export class SidebarManager {
         const setSidebarClosed = (isClosed) => {
             document.body.classList.toggle('sidebar-closed', isClosed);
             this.toggleAssetLibrary(false);
+            if (isClosed && this.pendingMove) this.cancelMoveToFolder();
             this.storeData.sidebarClosed = isClosed;
             if (window.flowCanvas && window.flowCanvas.store) {
                 window.flowCanvas.store.save(this.storeData);
@@ -1054,6 +1055,15 @@ export class SidebarManager {
         });
         document.addEventListener('keydown', event => {
             if (event.key === 'Escape' && !this.dom.assetLibraryPanel?.hidden) this.toggleAssetLibrary(false);
+        });
+        // 选择目标文件夹期间：Esc 或在侧栏外按下即取消，否则 pendingMove 会让悬停展开的组一直收不回去
+        document.addEventListener('pointerdown', event => {
+            if (!this.pendingMove) return;
+            if (this.dom.sidebar?.contains(event.target) || event.target.closest('.group-ctx-menu')) return;
+            this.cancelMoveToFolder();
+        }, true);
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && this.pendingMove) this.cancelMoveToFolder();
         });
 
         // ── 新建文件夹组 ──

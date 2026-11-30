@@ -40,6 +40,7 @@ async function createAgentServices({ store, bridge, apiConfigStore, dataDir, get
                     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
                 decoder.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
                 decoder.webContents.on('will-navigate', event => event.preventDefault());
+                decoder.webContents.on('will-attach-webview', event => event.preventDefault());
                 await decoder.loadFile(path.join(__dirname, 'agent-media.html'));
             }
             const current = decoder;
@@ -57,7 +58,9 @@ async function createAgentServices({ store, bridge, apiConfigStore, dataDir, get
     } });
     const { McpClientManager } = require('./mcp-client.cjs');
     const mcpClient = new McpClientManager({ directory: dataDir, safeStorage });
-    const handoff = new ExternalHandoffService({ directory: dataDir, board, mcpClient });
+    const handoff = new ExternalHandoffService({ directory: dataDir, board, mcpClient,
+        userDataDir: path.dirname(dataDir),
+        allowArbitraryPaths: () => bridge?.securityPolicy?.permissions?.allowArbitraryPaths === true });
     bridge.handoffExecutor = (name, input) => handoff.execute(name, input);
     bridge.projectItemAdder = async (projectId, add) => (await board.updateProject(projectId, add)).value;
     const runtime = new AgentRuntime({ runStore: new AgentRunStore(path.join(dataDir, 'agent-runs')), board,

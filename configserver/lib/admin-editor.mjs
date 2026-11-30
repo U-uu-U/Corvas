@@ -21,6 +21,8 @@ export function initAdminEditor(document) {
     let original = null;
     let selectedId = '';
     let selectedGroupKey = '';
+    let selectedSiteScope = 'all';
+    let siteRoles = null;
     let mode = 'json';
     let history = null;
     let catalogSources = null;
@@ -32,7 +34,9 @@ export function initAdminEditor(document) {
     const viewGroups = () => catalogGroups(config, { kind: document.getElementById('catalogKind').value,
         query: document.getElementById('catalogSearch').value, includeHidden: document.getElementById('catalogShowHidden').checked,
         includeDisabled: true, includeEmpty: true, includeUnassigned: true,
-        includeLegacy: config.catalogMode !== 'remote' || document.getElementById('catalogShowLegacy').checked });
+        includeLegacy: config.catalogMode !== 'remote' || document.getElementById('catalogShowLegacy').checked,
+        siteScope: selectedSiteScope,
+        siteRoles });
     const selectedGroup = () => {
         const groups = viewGroups().filter(group => group.id);
         return groups.find(group => group.key === selectedGroupKey)
@@ -149,7 +153,7 @@ export function initAdminEditor(document) {
         }
         list.scrollTop = scroll;
         if (config) renderCatalog(document, config, selectedId, selectModel, catalogSources, catalogPrices, catalogCosts, toggleModelCall,
-            { groupKey: selectedGroupKey, onSelectGroup: selectGroup, onMove: moveModel, onGroupMove: moveGroup, onCreateGroup: groupModel,
+            { groupKey: selectedGroupKey, siteScope: selectedSiteScope, siteRoles, onSelectGroup: selectGroup, onMove: moveModel, onGroupMove: moveGroup, onCreateGroup: groupModel,
                 onDefaultChange: id => operate(() => setCatalogDefaultModel(config, 'video', id)),
                 onEdit: openModelEditor });
     };
@@ -402,6 +406,22 @@ export function initAdminEditor(document) {
     document.getElementById('catalogKind').addEventListener('change', filterCatalog);
     document.getElementById('catalogShowHidden').addEventListener('change', filterCatalog);
     document.getElementById('catalogShowLegacy').addEventListener('change', filterCatalog);
+    const setSiteScope = nextScope => {
+        if (!flushSelected()) return;
+        selectedSiteScope = nextScope || 'all';
+        const groups = viewGroups();
+        if (!groups.some(group => group.entries.some(entry => entry.id === selectedId))) {
+            selectedId = groups[0]?.entries[0]?.id || '';
+            renderEditor();
+        }
+        renderList();
+    };
+    document.querySelectorAll('[data-site-scope]').forEach(button => {
+        button.addEventListener('click', () => setSiteScope(button.dataset.siteScope));
+    });
+    document.getElementById('catalogHostFilter')?.addEventListener('change', event => {
+        setSiteScope(event.target.value || 'all');
+    });
     const dialog = document.getElementById('catalogDialog');
     const dialogFields = document.getElementById('catalogDialogFields');
     const dialogError = document.getElementById('catalogDialogError');
@@ -521,12 +541,13 @@ export function initAdminEditor(document) {
         try { text.value = JSON.stringify(JSON.parse(text.value), null, 2); setState('已格式化'); showErrors([]); }
         catch (error) { setState('JSON 解析失败', true); showErrors([error.message]); }
     });
+    const base = document.documentElement?.dataset?.configBase || '';
     document.getElementById('validateBtn').addEventListener('click', async () => {
         if (!flushSelected()) return;
         const snapshot = text.value;
         setState('校验中…');
         try {
-            const response = await window.fetch('/admin/validate', { method: 'POST',
+            const response = await window.fetch(`${base}/admin/validate`, { method: 'POST',
                 headers: { 'content-type': 'application/json', accept: 'application/json', 'x-csrf-token': form.elements.csrf.value }, body: snapshot });
             const result = await response.json();
             if (snapshot !== text.value || touched.size) return;
@@ -549,7 +570,7 @@ export function initAdminEditor(document) {
         }
     });
     document.getElementById('resetBtn').addEventListener('click', () => {
-        window.location.href = '/admin';
+        window.location.href = `${base}/admin`;
     });
     window.addEventListener('beforeunload', event => {
         if (dirty() && !submitting) { event.preventDefault(); event.returnValue = ''; }
@@ -558,7 +579,33 @@ export function initAdminEditor(document) {
     document.getElementById('editorTabs').hidden = false;
     updateSaveLabel();
     setMode('operation');
-    window.fetch('/admin/model-costs', { credentials: 'same-origin', cache: 'no-store' })
+
+    // 控制台一级工作区切换（保持所有模块 DOM 常驻以兼容各独立客户端脚本）
+    const navButtons = [...document.querySelectorAll('[data-admin-nav]')];
+    const panels = [...document.querySelectorAll('[data-admin-panel]')];
+    const topbarHeading = document.getElementById('adminPanelHeading');
+    const NAV_TITLES = { catalog: '模型与渠道', sites: '站点与探针', enterprise: '企业站同步', diagnostics: '错误与排查', history: '版本与审计' };
+    const switchPanel = name => {
+        const hasPanel = panels.some(p => p.dataset.adminPanel === name);
+        const target = Object.hasOwn(NAV_TITLES, name) && hasPanel ? name : 'catalog';
+        for (const btn of navButtons) {
+            if (btn.dataset.adminNav === target) btn.setAttribute('aria-current', 'page');
+            else btn.removeAttribute('aria-current');
+        }
+        for (const panel of panels) panel.hidden = panel.dataset.adminPanel !== target;
+        if (topbarHeading) topbarHeading.textContent = NAV_TITLES[target];
+        try { window.sessionStorage?.setItem('flow-config-admin-panel', target); } catch { /* ignore */ }
+    };
+    if (navButtons.length && panels.length) {
+        for (const btn of navButtons) btn.addEventListener('click', () => switchPanel(btn.dataset.adminNav));
+        const hasVersionParam = new URLSearchParams(window.location.search).has('version');
+        let initialPanel = 'catalog';
+        if (!hasVersionParam) {
+            try { initialPanel = window.sessionStorage?.getItem('flow-config-admin-panel') || 'catalog'; } catch { /* ignore */ }
+        }
+        switchPanel(initialPanel);
+    }
+    window.fetch(`${base}/admin/model-costs`, { credentials: 'same-origin', cache: 'no-store' })
         .then(response => {
             if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Cost lookup failed');
             return response.json();
@@ -569,7 +616,7 @@ export function initAdminEditor(document) {
         })
         .catch(() => { catalogCosts = { error: true }; })
         .finally(() => { if (config) renderList(); });
-    window.fetch('/admin/model-prices', { credentials: 'same-origin', cache: 'no-store' })
+    window.fetch(`${base}/admin/model-prices`, { credentials: 'same-origin', cache: 'no-store' })
         .then(response => {
             if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Price lookup failed');
             return response.json();
@@ -580,7 +627,7 @@ export function initAdminEditor(document) {
         })
         .catch(() => { catalogPrices = { error: true }; })
         .finally(() => { if (config) renderList(); });
-    window.fetch('/admin/model-sources', { credentials: 'same-origin', cache: 'no-store' })
+    window.fetch(`${base}/admin/model-sources`, { credentials: 'same-origin', cache: 'no-store' })
         .then(response => {
             if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Source lookup failed');
             return response.json();
@@ -590,6 +637,19 @@ export function initAdminEditor(document) {
             catalogSources = sources;
         })
         .catch(() => { catalogSources = { error: true }; })
+        .finally(() => { if (config) renderList(); });
+    window.fetch(`${base}/admin/site-sources`, { credentials: 'same-origin', cache: 'no-store' })
+        .then(response => {
+            if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Site sources lookup failed');
+            return response.json();
+        })
+        .then(data => {
+            if (!Array.isArray(data.sites)) throw new Error('Invalid site sources');
+            siteRoles = Object.fromEntries(data.sites
+                .filter(site => site?.host && site?.role)
+                .map(site => [String(site.host).trim().toLowerCase(), site.role]));
+        })
+        .catch(() => { siteRoles = null; })
         .finally(() => { if (config) renderList(); });
 }
 

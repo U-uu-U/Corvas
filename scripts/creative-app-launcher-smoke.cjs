@@ -25,6 +25,7 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
         assert.ok(page);
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
+        await page.locator('#siteLoginDialog[open] [data-login-skip]').click();
         await page.waitForFunction(() => document.querySelector('#corvasAppLauncher'));
         const menu = page.locator('#corvasAppLauncher');
         const openMenu = async () => {
@@ -36,10 +37,12 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
         await openMenu();
         assert.deepEqual(await menu.locator('[role="group"]').evaluateAll(groups => groups.map(group => ({
             name: group.getAttribute('aria-label'), apps: [...group.querySelectorAll('[data-app]')].map(button => button.dataset.app)
-        }))), [{ name: 'AI 助手', apps: ['agent'] }, { name: '网页创作', apps: ['tripo', 'hunyuan', 'jimeng'] },
-            { name: '本地软件', apps: ['rhino', 'blender'] }]);
+        }))), [{ name: 'AI 助手', apps: ['agent', 'settings'] }, { name: '应用中心', apps: [] },
+            { name: '常用', apps: ['relay', 'tripo', 'hunyuan'] }]);
+        assert.deepEqual(await menu.locator('[data-manage]').evaluateAll(buttons => buttons.map(button => button.dataset.manage)), ['all', 'workflows']);
         await page.waitForFunction(() => [...document.querySelectorAll('#corvasAppLauncher img')].every(image => image.complete && image.naturalWidth > 1));
-        assert.equal(await menu.locator('img').count(), 5);
+        assert.equal(await menu.locator('img').count(), 2);
+        assert.equal(await menu.locator('[data-slot]').count(), 3);
         for (const [theme, width, height] of [['dark', 1440, 960], ['light', 1440, 960], ['dark', 640, 620]]) {
             await (await app.browserWindow(page)).evaluate((window, size) => {
                 window.setMinimumSize(400, 400); window.setSize(...size);
@@ -56,11 +59,31 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
         }
         await menu.locator('[data-app="agent"]').focus();
         await page.keyboard.press('ArrowDown');
-        assert.equal(await page.evaluate(() => document.activeElement.dataset.app), 'tripo');
+        assert.equal(await page.evaluate(() => document.activeElement.dataset.app), 'settings');
         await page.keyboard.press('End');
-        assert.equal(await page.evaluate(() => document.activeElement.dataset.app), 'blender');
+        assert.equal(await page.evaluate(() => document.activeElement.dataset.app), 'hunyuan');
         await page.keyboard.press('Escape');
         assert.equal(await menu.isVisible(), false);
+
+        await openMenu();
+        await menu.locator('[data-manage=all]').click();
+        const center = page.locator('#applicationCenter');
+        await center.locator('.application-card').first().waitFor();
+        assert.equal(await center.locator('.application-card').count(), 6);
+        await center.locator('[data-id=jimeng] [data-action=pin]').click();
+        await center.locator('[data-status]').filter({ hasText: '最多保留 3' }).waitFor();
+        await center.locator('[data-id=relay] [data-action=pin]').click();
+        await center.locator('[data-id=relay] [data-action=pin][aria-pressed=false]').waitFor();
+        await center.locator('[data-action=close]').click();
+        await openMenu();
+        assert.equal(await menu.locator('[data-slot]').count(), 3);
+        assert.equal(await menu.locator('[data-empty-slot]').count(), 1);
+        await menu.locator('[data-empty-slot]').click();
+        await center.locator('[data-id=jimeng] [data-action=pin]').click();
+        await center.locator('[data-id=jimeng] [data-action=pin][aria-pressed=true]').waitFor();
+        await center.locator('[data-action=close]').click();
+        await openMenu();
+        assert.deepEqual(await menu.locator('[data-favorites] [data-app]').evaluateAll(buttons => buttons.map(button => button.dataset.app)), ['tripo', 'hunyuan', 'jimeng']);
 
         await openMenu();
         const tripoPromise = app.waitForEvent('window');
@@ -107,7 +130,7 @@ const { _electron: electron } = require(process.env.PLAYWRIGHT_MODULE || 'playwr
         await page.locator('#hunyuanAccountsPanel').waitFor({ state: 'visible' });
         assert.equal(await page.locator('#hunyuanAccountsPanel .hunyuan-panel-head img').count(), 1);
         assert.deepEqual(errors, []);
-        console.log('PASS creative apps: groups, local brand icons, dark/light/compact layout, keyboard navigation, web opening/reuse, isolated persistent sessions and sandboxed login popups.');
+        console.log('PASS creative apps: three favorite slots, empty-slot picker, replacement limit, full catalog, dark/light/compact layout, keyboard navigation, isolated persistent sessions and sandboxed login popups.');
     } finally {
         await app?.close();
         await fs.rm(profile, { recursive: true, force: true });

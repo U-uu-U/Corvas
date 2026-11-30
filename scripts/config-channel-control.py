@@ -5,10 +5,12 @@ CONFIG directory only, never the art/cart relay databases.
 """
 
 import argparse
+import ipaddress
 import json
 import os
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 import paramiko
@@ -21,9 +23,9 @@ def connect():
     client = paramiko.SSHClient()
     client.load_system_host_keys()
     arguments = dict(
-        hostname=os.getenv("CONFIG_SSH_HOST", "154.12.57.162"),
+        hostname=os.getenv("CONFIG_SSH_HOST", "45.58.184.163"),
         port=int(os.getenv("CONFIG_SSH_PORT", "22")),
-        username=os.getenv("CONFIG_SSH_USER", "root"), timeout=15,
+        username=os.getenv("CONFIG_SSH_USER", "debian"), timeout=15,
         banner_timeout=15, auth_timeout=15,
     )
     password = os.getenv("CONFIG_SSH_PASSWORD")
@@ -37,28 +39,45 @@ def connect():
 
 
 def invoke(client, payload):
-    stdin, stdout, stderr = client.exec_command(REMOTE_COMMAND, timeout=25)
+    command = REMOTE_COMMAND if client.get_transport().get_username() == 'root' else 'sudo -n ' + REMOTE_COMMAND
+    stdin, stdout, stderr = client.exec_command(command, timeout=25)
     stdin.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
     stdin.channel.shutdown_write()
     output = stdout.read().decode("utf-8")
-    stderr.read()
+    err_output = stderr.read().decode("utf-8", errors="replace").strip()
     code = stdout.channel.recv_exit_status()
     try:
         result = json.loads(output)
     except ValueError as error:
-        raise RuntimeError(f"Remote control did not return JSON (exit {code})") from error
+        detail = f": {err_output[:400]}" if err_output else ""
+        raise RuntimeError(f"Remote control did not return JSON (exit {code}){detail}") from error
     if code or not result.get("success"):
         raise RuntimeError(f"{result.get('code', 'OPERATION_FAILED')}: {result.get('error', 'Operation failed')}")
     return result
 
 
+def validate_loopback_bridge(bridge):
+    parsed = urllib.parse.urlsplit(str(bridge or ""))
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Bridge URL must use http(s)://")
+    host = parsed.hostname.lower()
+    if host != "localhost":
+        try:
+            if not ipaddress.ip_address(host).is_loopback:
+                raise ValueError("Bridge URL must point to loopback address")
+        except ValueError as error:
+            raise ValueError("Bridge URL must point to loopback address") from error
+    return str(bridge).rstrip("/")
+
+
 def refresh_canvas(channel, bridge):
     try:
-        with urllib.request.urlopen(bridge + "/model-config", timeout=3) as response:
+        base = validate_loopback_bridge(bridge)
+        with urllib.request.urlopen(base + "/model-config", timeout=3) as response:
             status = json.load(response)["status"]
         if status.get("url") not in ["https://artconfig.ravenhash.org/config", "https://artconfig.ravenhash.org/config/preview"]:
             return {"skipped": True, "reason": "Canvas uses another CONFIG source"}
-        request = urllib.request.Request(bridge + "/model-config/refresh", data=b"{}",
+        request = urllib.request.Request(base + "/model-config/refresh", data=b"{}",
                                          headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=20) as response:
             result = json.load(response)

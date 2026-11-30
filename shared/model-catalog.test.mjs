@@ -9,6 +9,20 @@ const entry = (id = 'remote-a', overrides = {}) => ({ id, kind: 'video', priorit
     catalog: { model: id, hosts: ['art.example.test'] }, ...overrides });
 const remote = (...models) => ({ catalogMode: 'remote', models });
 
+test('per-host catalog scopes expand New API without taking over other hosts image and text accounts', () => {
+    const config = { catalogMode: 'remote', catalogScope: { hosts: ['api.xzapi.vip', 'ai.ravenhash.org'], kinds: ['video'] },
+        catalogScopes: [{ hosts: ['api.xzapi.vip'], kinds: ['video'] }, { hosts: ['ai.ravenhash.org'], kinds: ['image', 'video', 'text'] }],
+        models: [{ id: 'new-image', kind: 'image', catalog: { model: 'new-image', hosts: ['ai.ravenhash.org'] } }] };
+    const xz = { id: 'xz', endpoint: 'https://api.xzapi.vip/v1', model: 'custom-image', capability: 'image' };
+    const ai = { ...xz, id: 'ai', endpoint: 'https://ai.ravenhash.org/v1' };
+    assert.equal(isCatalogManaged(config, xz), false);
+    assert.equal(isCatalogManaged(config, ai), true);
+    assert.equal(isCatalogManaged(config, { ...xz, capability: 'video' }), true);
+    assert.deepEqual(expandCatalogProviders(config, [xz, ai]).map(provider => [provider.sourceProviderId, provider.model]),
+        [['xz', 'custom-image'], ['ai', 'new-image']]);
+    assert.deepEqual(expandCatalogProviders({ ...config, models: [] }, [xz, ai]).map(provider => provider.model), ['custom-image']);
+});
+
 test('verified account models filter CONFIG choices without changing the remote directory', () => {
     const config = remote(entry('one'), entry('two'), entry('three'));
     const one = { ...account, id: 'one-key', modelAvailability: { models: ['one'], checkedAt: '2026-10-13' } };
