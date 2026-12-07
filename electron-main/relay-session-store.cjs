@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const STORAGE_KEYS = ['token', 'user'];
+const STORAGE_KEYS = ['token', 'user', 'auth_token'];
 const COOKIE_FIELDS = ['name', 'value', 'domain', 'path', 'secure', 'httpOnly', 'sameSite', 'expirationDate', 'hostOnly'];
 const unavailable = () => new Error('登录状态未能加密保存，请解锁系统凭据服务后重试');
 
@@ -59,7 +59,11 @@ class RelaySessionStore {
 
 function sessionStorageScript(origin) {
     return `(() => { if (location.origin !== ${JSON.stringify(origin)}) return null;
-        return Object.fromEntries(${JSON.stringify(STORAGE_KEYS)}.map(key => [key, sessionStorage.getItem(key)])); })()`;
+        return {
+            token: sessionStorage.getItem('token'),
+            user: sessionStorage.getItem('user'),
+            auth_token: localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token')
+        }; })()`;
 }
 
 async function restoreSessionCookies(browserSession, saved, origin) {
@@ -79,13 +83,24 @@ async function restoreSessionCookies(browserSession, saved, origin) {
 }
 
 async function restoreSessionStorage(web, saved, origin) {
-    if (!saved?.storage?.token) return false;
-    const values = Object.fromEntries(STORAGE_KEYS.filter(key => typeof saved.storage[key] === 'string')
+    const hasLegacy = Boolean(saved?.storage?.token);
+    const hasAuthToken = typeof saved?.storage?.auth_token === 'string' && saved.storage.auth_token.length > 0;
+    if (!hasLegacy && !hasAuthToken) return false;
+    const legacyValues = Object.fromEntries(['token', 'user'].filter(key => typeof saved.storage[key] === 'string')
         .map(key => [key, saved.storage[key]]));
+    const authToken = hasAuthToken ? saved.storage.auth_token : '';
     return web.executeJavaScript(`(() => {
-        if (location.origin !== ${JSON.stringify(origin)} || sessionStorage.getItem('token') || localStorage.getItem('token')) return false;
-        for (const [key, value] of Object.entries(${JSON.stringify(values)})) sessionStorage.setItem(key, value);
-        return true;
+        if (location.origin !== ${JSON.stringify(origin)}) return false;
+        let restored = false;
+        if (${JSON.stringify(hasLegacy)} && !sessionStorage.getItem('token') && !localStorage.getItem('token')) {
+            for (const [key, value] of Object.entries(${JSON.stringify(legacyValues)})) sessionStorage.setItem(key, value);
+            restored = true;
+        }
+        if (${JSON.stringify(hasAuthToken)} && !localStorage.getItem('auth_token') && !sessionStorage.getItem('auth_token')) {
+            localStorage.setItem('auth_token', ${JSON.stringify(authToken)});
+            restored = true;
+        }
+        return restored;
     })()`);
 }
 

@@ -131,6 +131,7 @@ contextBridge.exposeInMainWorld('flowCanvas', {
         open: options => ipcRenderer.invoke('relay-browser:open', options),
         status: () => ipcRenderer.invoke('relay-browser:status'),
         refresh: site => ipcRenderer.invoke('relay-browser:refresh', site),
+        modelPlaza: options => ipcRenderer.invoke('relay-browser:model-plaza', options),
         skipOnboarding: () => ipcRenderer.invoke('relay-browser:skip-onboarding'),
         onState: callback => {
             const listener = (_, state) => callback(state);

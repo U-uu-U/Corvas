@@ -111,6 +111,11 @@ async function bootstrap() {
                 agentSidebar?.saveImageGenerationPreferences?.(config, binding) || false,
             getVideoProvider: (binding) => agentSidebar?.getVideoProviderConfig?.(binding) || null,
             getGenerationProviders: (kind) => agentSidebar?.getGenerationProviderOptions?.(kind) || [],
+            getVideoModelSortMode: () => agentSidebar?.getVideoModelSortMode?.() || 'availability',
+            setVideoModelSortMode: (mode) => agentSidebar?.setVideoModelSortMode?.(mode) || 'availability',
+            getModelPlazaStatus: () => agentSidebar?.getModelPlazaStatus?.() || { loading: false, authRequired: false, hasData: false },
+            refreshModelPlaza: (options) => agentSidebar?.refreshModelPlaza?.(options) || Promise.resolve(null),
+            openRelayLogin: (site = 'vids') => window.flowCanvas?.relay?.open?.({ site, login: true }),
             getModelConfigStatus: () => modelConfig.getStatus(),
             getImageModelProfile: (binding) => agentSidebar?.getImageModelProfile?.(binding) || null,
             getVideoModelProfile: (binding) => agentSidebar?.getVideoModelProfile?.(binding) || null,
@@ -169,7 +174,8 @@ async function bootstrap() {
             getBoardSnapshot: (options) => getAgentBoardSnapshot(options),
             previewBoardTransaction: (transaction) => previewAgentBoardTransaction(transaction),
             applyBoardTransaction: (transaction) => applyAgentBoardTransaction(transaction),
-            undoBoardTransaction: (undoToken) => undoAgentBoardTransaction(undoToken)
+            undoBoardTransaction: (undoToken) => undoAgentBoardTransaction(undoToken),
+            onModelPresentationChanged: () => canvasManager?.refreshGenerationModelPresentation()
         }));
 
         modelConfig.subscribe((_config, _status, reason) => {

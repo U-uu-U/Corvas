@@ -76,6 +76,11 @@ import {
 import { isGptImage2Model, isMidjourneyImageModel, isNanoBananaModel } from './provider-capabilities.js';
 import { assertModelRequest, checkModelRequest } from './model-config-ui.js';
 import { formatModelSalePrice } from '../shared/model-presentation.mjs';
+import {
+    normalizeVideoModelSortMode,
+    sortVideoProviderRows,
+    sortVideoProviders
+} from '../shared/video-model-availability-sort.mjs';
 import { appendGenerationHealth } from './generation-health-indicator.js';
 import { getThemeColor } from './theme.js';
 import { showStatusNotification } from './status-notification.js';
@@ -7717,7 +7722,7 @@ export class CanvasManager {
     _showOpModelMenu(nodeId, event = null) {
         const data = this.items.get(nodeId)?.data;
         if (!data || !['image', 'video'].includes(data.nodeType)) return;
-        const providers = this.options.getGenerationProviders?.(data.nodeType) || [];
+        const isVideo = data.nodeType === 'video';
         const menu = document.createElement('section');
         menu.className = 'op-node-quick-menu op-node-model-menu';
         menu.setAttribute('role', 'dialog');
@@ -7731,14 +7736,39 @@ export class CanvasManager {
                 <span aria-hidden="true">⌕</span>
                 <input type="search" autocomplete="off" placeholder="搜索模型或 API" aria-label="搜索模型或 API">
             </label>
+            ${isVideo ? `
+            <div class="video-model-sort-bar op-video-sort-bar" role="group" aria-label="视频模型排序方式">
+                <span class="video-model-sort-label">排序</span>
+                <div class="video-model-sort-pills">
+                    <button type="button" class="video-model-sort-btn" data-video-sort-mode="availability">可用度优先</button>
+                    <button type="button" class="video-model-sort-btn" data-video-sort-mode="default">默认</button>
+                </div>
+            </div>` : ''}
             <div class="op-model-options"></div>
         `;
         const search = menu.querySelector('input');
         const list = menu.querySelector('.op-model-options');
+        let sortMode = isVideo ? normalizeVideoModelSortMode(this.options.getVideoModelSortMode?.()) : 'default';
+        let healthCleanups = [];
+        const clearHealth = () => {
+            healthCleanups.forEach(clear => clear());
+            healthCleanups = [];
+        };
+        const syncSortButtons = () => {
+            menu.querySelectorAll('[data-video-sort-mode]').forEach(btn => {
+                const active = btn.dataset.videoSortMode === sortMode;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-pressed', String(active));
+            });
+        };
         const render = () => {
+            clearHealth();
+            const rawProviders = this.options.getGenerationProviders?.(data.nodeType) || [];
+            const providers = isVideo ? sortVideoProviders(rawProviders, { sortBy: sortMode, includeGroupOrder: true }) : rawProviders;
+            syncSortButtons();
             const query = search.value.trim().toLowerCase();
             const matches = providers.filter(provider =>
-                !query || `${provider.model || ''} ${provider.name || ''}`.toLowerCase().includes(query)
+                !query || `${provider.model || ''} ${provider.modelLabel || ''} ${provider.name || ''}`.toLowerCase().includes(query)
             );
             list.replaceChildren();
             if (!matches.length) {
@@ -7770,7 +7800,11 @@ export class CanvasManager {
                     price.title = provider.priceDetails || '';
                     button.appendChild(price);
                 }
+                if (isVideo && (provider.modelPlazaRate || provider.generationHealth)) {
+                    healthCleanups.push(appendGenerationHealth(button, provider.generationHealth, provider.modelPlazaRate));
+                }
                 button.addEventListener('click', () => {
+                    clearHealth();
                     data.config = data.config || {};
                     this._applyImageGenerationProviderSelection(data, provider);
                     this.refreshOpNode(nodeId);
@@ -7780,10 +7814,25 @@ export class CanvasManager {
                 list.appendChild(button);
             });
         };
+        menu.querySelectorAll('[data-video-sort-mode]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                sortMode = this.options.setVideoModelSortMode?.(btn.dataset.videoSortMode)
+                    || normalizeVideoModelSortMode(btn.dataset.videoSortMode);
+                render();
+            });
+        });
         search.addEventListener('input', render);
-        menu.querySelector('[data-close]')?.addEventListener('click', () => this._closeOpQuickMenu());
+        menu.querySelector('[data-close]')?.addEventListener('click', () => {
+            clearHealth();
+            this._closeOpQuickMenu();
+        });
         render();
         this._mountOpQuickMenu(menu, nodeId, event);
+        if (isVideo) {
+            void Promise.resolve(this.options.refreshModelPlaza?.()).then(() => {
+                if (menu.isConnected) render();
+            });
+        }
         search.focus();
     }
 
@@ -9682,7 +9731,7 @@ export class CanvasManager {
         const data = this.items.get(active.nodeId)?.data;
         if (data?.nodeType === 'video') {
             const signature = JSON.stringify(this.options.getVideoModelProfile?.(data.config),
-                (key, value) => key === 'generationHealth' ? undefined : value);
+                (key, value) => (key === 'generationHealth' || key === 'modelPlazaRate') ? undefined : value);
             if (signature !== active.parameterProfileSignature) {
                 const before = JSON.stringify(data.config);
                 if (active.popover?.anchor?.closest('[data-parameters]')) this._closeGenerationComposerPopover(active);
@@ -9702,20 +9751,32 @@ export class CanvasManager {
             this._closeGenerationComposerPopover(active);
             return;
         }
+        const isVideo = data.nodeType === 'video';
         const popover = document.createElement('section');
         popover.className = 'generation-composer-popover generation-composer-model-popover';
+        if (isVideo) popover.classList.add('is-video-model-popover');
         popover.setAttribute('role', 'dialog');
         popover.setAttribute('aria-label', '选择模型');
         popover.innerHTML = `
-            <div class="generation-composer-popover-title">选择模型</div>
+            <div class="generation-composer-popover-head">
+                <div class="generation-composer-popover-title">选择模型</div>
+                ${isVideo ? `
+                <div class="video-model-sort-pills" role="group" aria-label="视频模型排序方式">
+                    <button type="button" class="video-model-sort-btn" data-video-sort-mode="availability" title="按视频站点模型广场可用度由高到低排序">可用度优先</button>
+                    <button type="button" class="video-model-sort-btn" data-video-sort-mode="default" title="按默认目录顺序排序">默认</button>
+                </div>` : ''}
+            </div>
             <label class="generation-composer-popover-search">
                 <svg class="flow-icon" aria-hidden="true"><use href="./icons/flow-icons.svg#icon-search"></use></svg>
                 <input type="search" autocomplete="off" placeholder="搜索模型或 API" aria-label="搜索模型或 API">
             </label>
+            ${isVideo ? '<div class="video-model-plaza-hint" data-plaza-hint hidden></div>' : ''}
             <div class="generation-composer-model-options" role="listbox"></div>
         `;
         const search = popover.querySelector('input');
         const list = popover.querySelector('.generation-composer-model-options');
+        const plazaHint = popover.querySelector('[data-plaza-hint]');
+        let sortMode = isVideo ? normalizeVideoModelSortMode(this.options.getVideoModelSortMode?.()) : 'default';
         let routeEvents = null;
         let closeTimers = [];
         const cleanup = () => {
@@ -9723,11 +9784,43 @@ export class CanvasManager {
             closeTimers.forEach(clear => clear());
             closeTimers = [];
         };
+        const syncSortButtons = () => {
+            if (!isVideo) return;
+            sortMode = normalizeVideoModelSortMode(this.options.getVideoModelSortMode?.() ?? sortMode);
+            popover.querySelectorAll('[data-video-sort-mode]').forEach(btn => {
+                const active = btn.dataset.videoSortMode === sortMode;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-pressed', String(active));
+            });
+        };
+        const syncPlazaHint = providers => {
+            if (!plazaHint) return;
+            const status = this.options.getModelPlazaStatus?.() || {};
+            const hasAnyPlaza = providers.some(provider => Boolean(provider.modelPlazaRate));
+            if (status.authRequired && !hasAnyPlaza) {
+                plazaHint.hidden = false;
+                plazaHint.replaceChildren();
+                const text = document.createElement('span');
+                text.textContent = '登录视频站后同步模型广场可用度';
+                const loginBtn = document.createElement('button');
+                loginBtn.type = 'button';
+                loginBtn.textContent = '去登录';
+                loginBtn.addEventListener('click', () => {
+                    void this.options.openRelayLogin?.('vids');
+                });
+                plazaHint.append(text, loginBtn);
+            } else {
+                plazaHint.hidden = true;
+                plazaHint.replaceChildren();
+            }
+        };
         const render = () => {
             cleanup();
             routeEvents = new AbortController();
+            syncSortButtons();
             const providers = this.options.getGenerationProviders?.(data.nodeType) || [];
-            const rows = [];
+            syncPlazaHint(providers);
+            const rawRows = [];
             const groups = new Map();
             let openRoute = null;
             for (const provider of providers) {
@@ -9737,14 +9830,20 @@ export class CanvasManager {
                 let row = key && groups.get(key);
                 if (!row) {
                     row = [];
-                    rows.push(row);
+                    rawRows.push(row);
                     if (key) groups.set(key, row);
                 }
                 row.push(provider);
             }
-            rows.forEach(row => row.sort((a, b) => (a.routeOrder ?? 0) - (b.routeOrder ?? 0)
-                || ((a.routeLabel || '') < (b.routeLabel || '') ? -1 : (a.routeLabel || '') > (b.routeLabel || '') ? 1 : 0)));
-            rows.sort((a, b) => (a[0].routeGroupOrder ?? 0) - (b[0].routeGroupOrder ?? 0));
+            let rows;
+            if (isVideo) {
+                rows = sortVideoProviderRows(rawRows, { sortBy: sortMode });
+            } else {
+                rawRows.forEach(row => row.sort((a, b) => (a.routeOrder ?? 0) - (b.routeOrder ?? 0)
+                    || ((a.routeLabel || '') < (b.routeLabel || '') ? -1 : (a.routeLabel || '') > (b.routeLabel || '') ? 1 : 0)));
+                rawRows.sort((a, b) => (a[0].routeGroupOrder ?? 0) - (b[0].routeGroupOrder ?? 0));
+                rows = rawRows;
+            }
             const query = search.value.trim().toLowerCase();
             const matches = rows.filter(row => row.some(provider => !query
                 || `${provider.routeLabel || ''} ${provider.routeGroupLabel || ''} ${provider.routeGroupDescription || ''} ${provider.model || ''} ${provider.modelLabel || ''} ${provider.description || ''} ${provider.name || ''}`.toLowerCase().includes(query)));
@@ -9901,7 +10000,7 @@ export class CanvasManager {
                     const marker = document.createElement('span');
                     marker.textContent = selected ? '当前' : '›';
                     button.append(copy, marker);
-                    closeTimers.push(appendGenerationHealth(button, provider.generationHealth));
+                    closeTimers.push(appendGenerationHealth(button, provider.generationHealth, provider.modelPlazaRate || null));
                     button.addEventListener('click', () => {
                         this._applyImageGenerationProviderSelection(data, provider);
                         active.changed = true;
@@ -9916,6 +10015,14 @@ export class CanvasManager {
                 });
             });
         };
+        popover.querySelectorAll('[data-video-sort-mode]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                sortMode = this.options.setVideoModelSortMode?.(btn.dataset.videoSortMode)
+                    || normalizeVideoModelSortMode(btn.dataset.videoSortMode);
+                render();
+                this._positionGenerationComposerPopover(active);
+            });
+        });
         search.addEventListener('input', render);
         render();
         this._mountGenerationComposerPopover(active, popover, anchor);
@@ -9924,6 +10031,14 @@ export class CanvasManager {
             render();
             this._positionGenerationComposerPopover(active);
         };
+        if (isVideo) {
+            void Promise.resolve(this.options.refreshModelPlaza?.()).then(() => {
+                if (popover.isConnected) {
+                    render();
+                    this._positionGenerationComposerPopover(active);
+                }
+            });
+        }
         search.focus({ preventScroll: true });
     }
 
@@ -10751,7 +10866,7 @@ export class CanvasManager {
         }
         optionRow.hidden = !optionRow.childElementCount;
         if (data.nodeType === 'video') active.parameterProfileSignature = JSON.stringify(this.options.getVideoModelProfile?.(data.config),
-            (key, value) => key === 'generationHealth' ? undefined : value);
+            (key, value) => (key === 'generationHealth' || key === 'modelPlazaRate') ? undefined : value);
         this._syncGenerationComposerCount(nodeId);
         this._syncGenerationComposerSalePrice(nodeId);
         this._positionGenerationComposer();

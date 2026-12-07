@@ -2491,6 +2491,7 @@ function getRelayBrowser() {
 }
 ipcMain.handle('relay-browser:status', event => { requireMainFrame(event); return getRelayBrowser().snapshot(); });
 ipcMain.handle('relay-browser:refresh', (event, site) => { requireMainFrame(event); return getRelayBrowser().refresh(site); });
+ipcMain.handle('relay-browser:model-plaza', (event, options = {}) => { requireMainFrame(event); return getRelayBrowser().fetchModelPlaza(options); });
 ipcMain.handle('relay-browser:skip-onboarding', event => { requireMainFrame(event); return getRelayBrowser().skipOnboarding(); });
 ipcMain.handle('relay-browser:open', async (event, options = {}) => {
     requireMainFrame(event);

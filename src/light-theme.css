@@ -482,9 +482,61 @@
 :root[data-theme='light'] .connection-node-menu-copy small,
 :root[data-theme='light'] .generation-composer-model-option small,
 :root[data-theme='light'] .generation-composer-route-trigger small,
+:root[data-theme='light'] .video-model-sort-label,
 :root[data-theme='light'] .op-prompt-preset-status,
 :root[data-theme='light'] .canvas-node-search small {
     color: #77777b;
+}
+
+:root[data-theme='light'] .video-model-sort-pills {
+    border-color: #dcdce4;
+    background: #f2f2f6;
+}
+
+:root[data-theme='light'] .video-model-sort-btn {
+    color: #656873;
+}
+
+:root[data-theme='light'] .video-model-sort-btn:hover {
+    color: #20232b;
+}
+
+:root[data-theme='light'] .video-model-sort-btn.active {
+    background: #ffffff;
+    color: #17171c;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+:root[data-theme='light'] .video-model-plaza-hint {
+    border-color: #e0e0e8;
+    background: #f7f7fb;
+    color: #5f636e;
+}
+
+:root[data-theme='light'] .video-model-plaza-hint button {
+    border-color: #d2d2dc;
+    background: #ffffff;
+    color: #1d2028;
+}
+
+:root[data-theme='light'] .model-plaza-rate-pill {
+    background: #f1f2f5;
+    color: #6b707a;
+}
+
+:root[data-theme='light'] .model-plaza-rate-pill[data-level='high'] {
+    background: #ecfdf5;
+    color: #047857;
+}
+
+:root[data-theme='light'] .model-plaza-rate-pill[data-level='medium'] {
+    background: #fffbeb;
+    color: #b45309;
+}
+
+:root[data-theme='light'] .model-plaza-rate-pill[data-level='low'] {
+    background: #fff1f2;
+    color: #be123c;
 }
 
 :root[data-theme='light'] .op-prompt-preset-select,

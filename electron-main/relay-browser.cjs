@@ -5,6 +5,7 @@ const { pathToFileURL } = require('node:url');
 const { SITES, identifier, publicTask } = require('./relay-browser-contract.cjs');
 const { listRelayAccounts, resolveRelayAccounts, createRelayAccount, requestAccountJson } = require('./relay-account-link.cjs');
 const { RelaySessionStore, sessionStorageScript, restoreSessionCookies, restoreSessionStorage } = require('./relay-session-store.cjs');
+const { createModelPlazaService } = require('./model-plaza-service.cjs');
 
 const fail = message => Object.assign(new Error(message), { publicMessage: message });
 const MAX_BYTES = 512 * 1024 * 1024;
@@ -47,6 +48,16 @@ class RelayBrowser {
         this.accountEntryDestinations = new Map();
         this.capturedAuth = new Map();
         this.capturedUserId = new Map();
+        this.modelPlazaService = createModelPlazaService({
+            getSite: site => (Object.hasOwn(this.sites, site) ? this.sites[site] : null),
+            getAuth: site => this.getModelPlazaAuth(site),
+            getFetch: site => {
+                const browserSession = this.session?.fromPartition?.(`persist:corvas-relay-${site}`);
+                if (typeof browserSession?.fetch === 'function') return (url, init) => browserSession.fetch(url, init);
+                return typeof globalThis.fetch === 'function' ? (url, init) => globalThis.fetch(url, init) : null;
+            },
+            now: this.now
+        });
         this.preferences = {};
         this.preferenceFile = path.join(directory, 'relay-browser.json');
         try {
@@ -405,10 +416,34 @@ class RelayBrowser {
     forgetSession(site) {
         this.loggedOutSites.add(site);
         this.accountAuth.delete(site);
+        this.modelPlazaService?.clear(site);
         const auth = this.capturedAuth.get(site);
         if (auth) this.logoutAuth.set(site, crypto.createHash('sha256').update(auth).digest('hex'));
         try { this.sessionStore.clear(site); }
         catch { this.sessionErrors.set(site, '登录状态未能清除，请检查系统凭据服务'); }
+    }
+
+    async getModelPlazaAuth(site = 'vids') {
+        if (!Object.hasOwn(this.sites, site)) return '';
+        const web = this.views.get(site)?.webContents;
+        if (web && !web.isDestroyed() && this.sameOrigin(site, web.getURL())) {
+            const live = await this.readAccountAuth(site, web).catch(() => '');
+            if (live) return live;
+        }
+        const captured = this.capturedAuth.get(site);
+        if (typeof captured === 'string' && captured.trim()) return captured.trim();
+        try {
+            const saved = this.sessionStore.get(site, this.sites[site].origin);
+            const stored = saved?.storage?.auth_token || saved?.storage?.token || '';
+            return typeof stored === 'string' && stored.length <= 16384 ? stored.trim() : '';
+        } catch {
+            return '';
+        }
+    }
+
+    async fetchModelPlaza({ site = 'vids', force = false } = {}) {
+        const targetSite = typeof site === 'string' && Object.hasOwn(this.sites, site) ? site : 'vids';
+        return this.modelPlazaService.fetchSite(targetSite, { force: force === true });
     }
 
     async saveSession(site) {
@@ -419,7 +454,9 @@ class RelayBrowser {
         const work = (async () => {
             const storage = await bounded(web.executeJavaScript(sessionStorageScript(this.sites[site].origin)));
             if (!storage || web.isDestroyed() || !this.sameOrigin(site, web.getURL()) || this.loggedOutSites.has(site)) return;
-            if (site !== 'ai' && !await this.readAccountAuth(site, web)) { this.forgetSession(site); return; }
+            const liveAuth = site !== 'ai' ? await this.readAccountAuth(site, web) : '';
+            if (site !== 'ai' && !liveAuth) { this.forgetSession(site); return; }
+            if (site === 'vids' && liveAuth && !storage.auth_token) storage.auth_token = liveAuth;
             const cookies = await web.session.cookies.get({ url: this.sites[site].origin });
             if (this.loggedOutSites.has(site)) return;
             this.sessionStore.save(site, this.sites[site].origin, { storage, cookies });

@@ -51,6 +51,14 @@ import { createRhinoPanel } from './rhino-workbench.js';
 import { createBlenderPanel } from './blender-workbench.js';
 import { describeVideoModelProfile, resolveVideoProfileParameters } from '../shared/video-model-profiles.mjs';
 import { isVideoGenerationAvailable } from '../shared/video-generation-availability.mjs';
+import {
+    VIDEO_MODEL_SORT_STORAGE_KEY,
+    compareVideoProviders,
+    normalizeVideoModelSortMode,
+    resolveModelPlazaRate,
+    sortVideoProviders
+} from '../shared/video-model-availability-sort.mjs';
+import { appendGenerationHealth } from './generation-health-indicator.js';
 import { getModelPresentation, describeModelPresentation, formatModelSalePrice, formatModelSalePriceDetails } from '../shared/model-presentation.mjs';
 import { modelConfigStore } from './model-config.js';
 import { catalogProviderKinds, expandCatalogProviders, getCatalogProviderEntries, isCatalogManaged, isRemoteCatalog, isRetiredProvider, providerAllowsModel, resolveCatalogDefaultProvider } from '../shared/model-catalog.mjs';
@@ -242,6 +250,12 @@ export class AgentSidebar {
         this.agentModelKind = 'text';
         this.agentSkillCategory = 'all';
         this.customAgentSkills = this._loadCustomAgentSkills();
+        this.videoModelSortMode = this._loadVideoModelSortMode();
+        this.modelPlazaSnapshot = null;
+        this.modelPlazaLoading = false;
+        this.modelPlazaFetchPromise = null;
+        this._agentModelHealthCleanups = [];
+        this._lastVidsRelayState = null;
 
         // DOM 引用
         this.settingsPanel = document.getElementById('agentSettings');
@@ -443,7 +457,20 @@ export class AgentSidebar {
         this._restoreAgentConversation(this.activeProjectCacheKey);
         this._restorePendingAgentAttachments();
         this._connectAgentRuntime();
-        void this.apiConfigReady.then(() => { this.hunyuanWorkflowReady = true; this._syncHunyuanWorkflowContext(); });
+        void this.apiConfigReady.then(() => {
+            this.hunyuanWorkflowReady = true;
+            this._syncHunyuanWorkflowContext();
+            void this.refreshModelPlaza();
+        });
+        window.flowCanvas?.relay?.onState?.(state => {
+            const vidsState = state?.accounts?.vids?.state || null;
+            if (vidsState !== this._lastVidsRelayState) {
+                this._lastVidsRelayState = vidsState;
+                if (vidsState === 'connected' || vidsState === 'signed-in') {
+                    void this.refreshModelPlaza({ force: true });
+                }
+            }
+        });
         this.runtimePageHide = () => {
             this.runtimeClient?.dispose();
             clearInterval(this.errorAnalysisTimer);
@@ -1296,7 +1323,10 @@ export class AgentSidebar {
         this._closeAgentComposerPopovers();
         if (!shouldOpen) return;
 
-        if (name === 'model') this._renderAgentComposerModels();
+        if (name === 'model') {
+            this._renderAgentComposerModels();
+            if (this.agentModelKind === 'video') void this.refreshModelPlaza();
+        }
         if (name === 'skill') this._renderAgentSkillList();
         if (name === 'execution') this._renderAgentExecutionMode();
         entry.popover.hidden = false;
@@ -1307,24 +1337,109 @@ export class AgentSidebar {
     _setAgentModelKind(kind) {
         this.agentModelKind = ['image', 'video'].includes(kind) ? kind : 'text';
         this._renderAgentComposerModels();
+        if (this.agentModelKind === 'video') void this.refreshModelPlaza();
+    }
+
+    _loadVideoModelSortMode() {
+        try {
+            return normalizeVideoModelSortMode(globalThis.localStorage?.getItem?.(VIDEO_MODEL_SORT_STORAGE_KEY));
+        } catch {
+            return 'availability';
+        }
+    }
+
+    getVideoModelSortMode() {
+        return normalizeVideoModelSortMode(this.videoModelSortMode);
+    }
+
+    setVideoModelSortMode(mode) {
+        const next = normalizeVideoModelSortMode(mode);
+        this.videoModelSortMode = next;
+        try { globalThis.localStorage?.setItem?.(VIDEO_MODEL_SORT_STORAGE_KEY, next); } catch { /* ignore storage errors */ }
+        this._renderAgentComposerModels();
+        this.options.onModelPresentationChanged?.();
+        return next;
+    }
+
+    getModelPlazaStatus() {
+        const snapshot = this.modelPlazaSnapshot;
+        const modelCount = snapshot?.models ? Object.keys(snapshot.models).length : 0;
+        return {
+            loading: this.modelPlazaLoading === true,
+            authRequired: snapshot?.authRequired === true,
+            fetchedAt: snapshot?.fetchedAt || null,
+            hasData: Boolean(snapshot?.success && modelCount > 0),
+            error: snapshot?.error || ''
+        };
+    }
+
+    async refreshModelPlaza({ force = false } = {}) {
+        const fetchPlaza = globalThis.window?.flowCanvas?.relay?.modelPlaza;
+        if (typeof fetchPlaza !== 'function') return this.modelPlazaSnapshot;
+        if (this.modelPlazaFetchPromise && !force) return this.modelPlazaFetchPromise;
+        this.modelPlazaLoading = true;
+        const work = Promise.resolve().then(() => fetchPlaza({ site: 'vids', force: force === true }))
+            .then(result => {
+                if (result && typeof result === 'object') {
+                    const prev = JSON.stringify(this.modelPlazaSnapshot);
+                    if (result.success || !this.modelPlazaSnapshot?.success || force) {
+                        this.modelPlazaSnapshot = result;
+                    }
+                    if (JSON.stringify(this.modelPlazaSnapshot) !== prev) {
+                        this._renderAgentComposerModels();
+                        this.options.onModelPresentationChanged?.();
+                    }
+                }
+                return this.modelPlazaSnapshot;
+            })
+            .catch(() => this.modelPlazaSnapshot)
+            .finally(() => {
+                this.modelPlazaLoading = false;
+                if (this.modelPlazaFetchPromise === work) this.modelPlazaFetchPromise = null;
+            });
+        this.modelPlazaFetchPromise = work;
+        return work;
     }
 
     _renderAgentComposerModels() {
         if (!this.agentComposerModelList) return;
+        this._agentModelHealthCleanups?.forEach?.(clear => clear());
+        this._agentModelHealthCleanups = [];
         const kind = this.agentModelKind;
+        const sortMode = kind === 'video' ? this.getVideoModelSortMode() : 'default';
         const allProviders = this._providerVariants().filter(provider => isVideoGenerationAvailable(provider, modelConfigStore.getConfig()))
             .filter(provider => this._getProviderPresentation(provider, inferProviderCapability(provider))?.visible !== false);
-        const providers = allProviders.filter(provider => kind === 'video'
+        const providerEntries = allProviders.filter(provider => kind === 'video'
             ? this._isVideoProvider(provider)
             : kind === 'image'
                 ? this._isImageProvider(provider)
                 : this._isTextProvider(provider))
-            .sort((a, b) => {
-                const left = this._getProviderPresentation(a, kind);
-                const right = this._getProviderPresentation(b, kind);
-                return (left?.routeGroupOrder ?? 0) - (right?.routeGroupOrder ?? 0)
-                    || (left?.routeOrder ?? 0) - (right?.routeOrder ?? 0);
+            .map(provider => {
+                const profile = this._getProviderPresentation(provider, kind);
+                const modelPlazaRate = kind === 'video' ? resolveModelPlazaRate(provider, this.modelPlazaSnapshot) : null;
+                return {
+                    provider,
+                    profile,
+                    modelPlazaRate,
+                    sortTarget: {
+                        routeGroupOrder: profile?.routeGroupOrder ?? 0,
+                        routeOrder: profile?.routeOrder ?? 0,
+                        routeLabel: profile?.routeLabel || '',
+                        model: provider.model || '',
+                        generationHealth: profile?.generationHealth || null,
+                        modelPlazaRate
+                    }
+                };
             });
+        if (kind === 'video') {
+            providerEntries.sort((a, b) => compareVideoProviders(a.sortTarget, b.sortTarget, {
+                sortBy: sortMode,
+                includeGroupOrder: true
+            }));
+        } else {
+            providerEntries.sort((a, b) => (a.profile?.routeGroupOrder ?? 0) - (b.profile?.routeGroupOrder ?? 0)
+                || (a.profile?.routeOrder ?? 0) - (b.profile?.routeOrder ?? 0));
+        }
         const selectedId = kind === 'video'
             ? this.globalConfig.videoProviderId
             : kind === 'image'
@@ -1342,7 +1457,7 @@ export class AgentSidebar {
         }
 
         this.agentComposerModelList.innerHTML = '';
-        if (providers.length === 0) {
+        if (providerEntries.length === 0) {
             const empty = document.createElement('div');
             empty.className = 'agent-composer-empty';
             const title = document.createElement('strong');
@@ -1354,8 +1469,54 @@ export class AgentSidebar {
             return;
         }
 
+        if (kind === 'video') {
+            const toolbar = document.createElement('div');
+            toolbar.className = 'video-model-sort-bar agent-video-sort-bar';
+            toolbar.setAttribute('role', 'group');
+            toolbar.setAttribute('aria-label', '视频模型排序方式');
+            const label = document.createElement('span');
+            label.className = 'video-model-sort-label';
+            label.textContent = '排序';
+            const pills = document.createElement('div');
+            pills.className = 'video-model-sort-pills';
+            for (const [mode, text] of [['availability', '可用度优先'], ['default', '默认']]) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'video-model-sort-btn';
+                btn.dataset.videoSortMode = mode;
+                const active = sortMode === mode;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-pressed', String(active));
+                btn.textContent = text;
+                btn.addEventListener('click', event => {
+                    event.stopPropagation();
+                    this.setVideoModelSortMode(mode);
+                });
+                pills.appendChild(btn);
+            }
+            toolbar.append(label, pills);
+            this.agentComposerModelList.appendChild(toolbar);
+
+            const plazaStatus = this.getModelPlazaStatus();
+            if (plazaStatus.authRequired && !plazaStatus.hasData) {
+                const hint = document.createElement('div');
+                hint.className = 'video-model-plaza-hint';
+                const text = document.createElement('span');
+                text.textContent = '登录视频站后同步模型广场可用度';
+                const loginBtn = document.createElement('button');
+                loginBtn.type = 'button';
+                loginBtn.textContent = '去登录';
+                loginBtn.addEventListener('click', event => {
+                    event.stopPropagation();
+                    void window.flowCanvas?.relay?.open?.({ site: 'vids', login: true });
+                });
+                hint.append(text, loginBtn);
+                this.agentComposerModelList.appendChild(hint);
+            }
+        }
+
         const iconId = kind === 'video' ? 'icon-video' : kind === 'image' ? 'icon-image' : 'icon-sparkles';
-        providers.forEach(provider => {
+        providerEntries.forEach(({ provider, profile, modelPlazaRate }) => {
             const selected = provider.id === selectedId;
             const button = document.createElement('button');
             button.type = 'button';
@@ -1373,7 +1534,6 @@ export class AgentSidebar {
             const name = document.createElement('strong');
             name.textContent = provider.model || provider.name || '未命名模型';
             const meta = document.createElement('small');
-            const profile = this._getProviderPresentation(provider, kind);
             if (profile?.label && profile.label !== '未收录模型') name.textContent = profile.label;
             if (profile?.routeLabel) name.textContent = `${profile.routeLabel} · ${name.textContent}`;
             meta.textContent = kind === 'video'
@@ -1393,6 +1553,9 @@ export class AgentSidebar {
             check.className = 'agent-composer-list-check';
             check.innerHTML = '<svg class="flow-icon flow-icon-sm" aria-hidden="true"><use href="./icons/flow-icons.svg#icon-check"></use></svg>';
             button.append(icon, copy, check);
+            if (kind === 'video' && (modelPlazaRate || profile?.generationHealth)) {
+                this._agentModelHealthCleanups.push(appendGenerationHealth(button, profile?.generationHealth || null, modelPlazaRate));
+            }
             this.agentComposerModelList.appendChild(button);
         });
     }
@@ -4477,7 +4640,7 @@ export class AgentSidebar {
     }
 
     getGenerationProviderOptions(kind) {
-        return this._providerVariants()
+        const options = this._providerVariants()
             .filter(provider => kind !== 'video' || isVideoGenerationAvailable(provider, modelConfigStore.getConfig()))
             .filter(provider => this._getProviderPresentation(provider, kind)?.visible !== false)
             .filter(provider => kind === 'video'
@@ -4503,6 +4666,7 @@ export class AgentSidebar {
                     recommended: profile?.recommended === true,
                     ...providerSalePricePresentation(provider, profile),
                     generationHealth: profile?.generationHealth || null,
+                    modelPlazaRate: kind === 'video' ? resolveModelPlazaRate(provider, this.modelPlazaSnapshot) : null,
                     modelLabel: profile?.label || '',
                     description: kind === 'video'
                         ? describeVideoModelProfile(profile, { includePrice: false })
@@ -4510,6 +4674,9 @@ export class AgentSidebar {
                     model: provider.model || ''
                 };
             });
+        return kind === 'video'
+            ? sortVideoProviders(options, { sortBy: this.getVideoModelSortMode(), includeGroupOrder: true })
+            : options;
     }
 
     getImageProviderConfig(binding = null) {
